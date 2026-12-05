@@ -1,23 +1,15 @@
 import { envelope } from "../../utils/envelope";
+import { escapeXml } from "../../utils/escapeXml";
 import { Camera } from "../../domain/Camera";
 
-export function getStreamUri(
-  cameras: Camera[],
-  profileToken: string,
-  host: string,
-  rtspPort: number
-): string {
-  const camera =
-    cameras.find((c) => c.profileToken === profileToken) ?? cameras[0];
-  const rtspUri = camera.rtspUri(host, rtspPort);
-
+export function getStreamUri(camera: Camera, host: string, rtspPort: number): string {
   return envelope(`
-<GetStreamUriResponse xmlns="http://www.onvif.org/ver10/media/wsdl">
+<GetStreamUriResponse xmlns="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">
   <MediaUri>
-    <Uri>${rtspUri}</Uri>
-    <InvalidAfterConnect>false</InvalidAfterConnect>
-    <InvalidAfterReboot>false</InvalidAfterReboot>
-    <Timeout>PT60S</Timeout>
+    <tt:Uri>${escapeXml(camera.rtspUri(host, rtspPort))}</tt:Uri>
+    <tt:InvalidAfterConnect>false</tt:InvalidAfterConnect>
+    <tt:InvalidAfterReboot>false</tt:InvalidAfterReboot>
+    <tt:Timeout>PT0S</tt:Timeout>
   </MediaUri>
 </GetStreamUriResponse>`);
 }

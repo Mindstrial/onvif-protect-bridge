@@ -7,7 +7,7 @@ export function getDeviceInformation(cameraId: string, cameraName: string): stri
   <Manufacturer>RTSP Bridge</Manufacturer>
   <Model>${escapeXml(cameraName)}</Model>
   <FirmwareVersion>1.0</FirmwareVersion>
-  <SerialNumber>${cameraId}</SerialNumber>
-  <HardwareId>${cameraId}</HardwareId>
+  <SerialNumber>${escapeXml(cameraId)}</SerialNumber>
+  <HardwareId>${escapeXml(cameraId)}</HardwareId>
 </GetDeviceInformationResponse>`);
 }

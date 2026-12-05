@@ -1,18 +1,12 @@
-import { Context } from "hono";
+import type { Context } from "hono";
 import { getSystemDateAndTime } from "../services/device/getSystemDateAndTime";
-import { getServices } from "../services/device/getServices";
+import { getDeviceServiceCapabilities, getServices } from "../services/device/getServices";
 import { getCapabilities } from "../services/device/getCapabilities";
 import { getDeviceInformation } from "../services/device/getDeviceInformation";
 import { getUsers } from "../services/device/getUsers";
 import { getScopes } from "../services/device/getScopes";
-
-type DeviceAction =
-  | "GetSystemDateAndTime"
-  | "GetServices"
-  | "GetCapabilities"
-  | "GetDeviceInformation"
-  | "GetUsers"
-  | "GetScopes";
+import { DEVICE_NS, operationParameter, operationParameters, type XmlElement } from "../utils/soapParser";
+import { soapFault, soapResponse } from "../utils/soapResponse";
 
 interface DeviceControllerParams {
   host: string;
@@ -24,60 +18,47 @@ interface DeviceControllerParams {
 export class DeviceController {
   constructor(private params: DeviceControllerParams) {}
 
-  handle(action: string, c: Context): Response | null {
-    console.log(`Handling: ${action}`);
+  handle(operation: XmlElement, c: Context): Response | null {
+    console.log(`Handling: ${operation.local}`);
 
-    switch (action as DeviceAction) {
+    const { host, port, cameraId, cameraName } = this.params;
+    switch (operation.local) {
       case "GetSystemDateAndTime":
-        return this.getSystemDateAndTime(c);
-      case "GetServices":
-        return this.getServices(c);
-      case "GetCapabilities":
-        return this.getCapabilities(c);
+        return soapResponse(c, getSystemDateAndTime());
+      case "GetServices": {
+        let include: string | undefined;
+        try {
+          include = operationParameter(operation, "IncludeCapability", DEVICE_NS)?.trim();
+        } catch (error) {
+          return soapFault(c, (error as Error).message, { subcode: "InvalidArgVal" });
+        }
+        if (include !== undefined && !["true", "1", "false", "0"].includes(include)) {
+          return soapFault(c, "Invalid IncludeCapability parameter", { subcode: "InvalidArgVal" });
+        }
+        return soapResponse(c, getServices({ host, port, includeCapability: include === "true" || include === "1" }));
+      }
+      case "GetCapabilities": {
+        let categories: string[];
+        try {
+          categories = operationParameters(operation, "Category", DEVICE_NS).map((category) => category.trim());
+        } catch (error) {
+          return soapFault(c, (error as Error).message, { subcode: "InvalidArgVal" });
+        }
+        if (categories.some((category) => !["All", "Device", "Media", "Analytics", "Events", "Imaging", "PTZ"].includes(category))) {
+          return soapFault(c, "Invalid capability category", { subcode: "InvalidArgVal" });
+        }
+        return soapResponse(c, getCapabilities({ host, port, categories }));
+      }
+      case "GetServiceCapabilities":
+        return soapResponse(c, getDeviceServiceCapabilities());
       case "GetDeviceInformation":
-        return this.getDeviceInformation(c);
+        return soapResponse(c, getDeviceInformation(cameraId, cameraName));
       case "GetUsers":
-        return this.getUsers(c);
+        return soapResponse(c, getUsers());
       case "GetScopes":
-        return this.getScopes(c);
+        return soapResponse(c, getScopes(cameraName));
       default:
         return null;
     }
-  }
-
-  private soapResponse(c: Context, xml: string): Response {
-    return c.body(xml, 200, {
-      "Content-Type": "application/soap+xml",
-    });
-  }
-
-  private getSystemDateAndTime(c: Context): Response {
-    return this.soapResponse(c, getSystemDateAndTime());
-  }
-
-  private getServices(c: Context): Response {
-    return this.soapResponse(
-      c,
-      getServices({ host: this.params.host, port: this.params.port })
-    );
-  }
-
-  private getCapabilities(c: Context): Response {
-    return this.soapResponse(
-      c,
-      getCapabilities({ host: this.params.host, port: this.params.port })
-    );
-  }
-
-  private getDeviceInformation(c: Context): Response {
-    return this.soapResponse(c, getDeviceInformation(this.params.cameraId, this.params.cameraName));
-  }
-
-  private getUsers(c: Context): Response {
-    return this.soapResponse(c, getUsers());
-  }
-
-  private getScopes(c: Context): Response {
-    return this.soapResponse(c, getScopes(this.params.cameraName));
   }
 }

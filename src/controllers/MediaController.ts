@@ -1,18 +1,12 @@
-import { Context } from "hono";
+import type { Context } from "hono";
 import { Camera } from "../domain/Camera";
-import { getProfiles } from "../services/media/getProfiles";
+import { getProfile, getProfiles } from "../services/media/getProfiles";
 import { getVideoSources } from "../services/media/getVideoSources";
 import { getAudioSources } from "../services/media/getAudioSources";
 import { getStreamUri } from "../services/media/getStreamUri";
-import { getSnapshotUri } from "../services/media/getSnapshotUri";
-import { envelope } from "../utils/envelope";
-
-type MediaAction =
-  | "GetProfiles"
-  | "GetVideoSources"
-  | "GetAudioSources"
-  | "GetStreamUri"
-  | "GetSnapshotUri";
+import { getMediaServiceCapabilities } from "../services/media/getServiceCapabilities";
+import { MEDIA_NS, ONVIF_SCHEMA_NS, operationParameter, parameterElement, type XmlElement } from "../utils/soapParser";
+import { soapFault, soapResponse } from "../utils/soapResponse";
 
 interface MediaControllerParams {
   cameras: Camera[];
@@ -23,75 +17,81 @@ interface MediaControllerParams {
 export class MediaController {
   constructor(private params: MediaControllerParams) {}
 
-  handle(action: string, c: Context): Response | null {
-    console.log(`Handling: ${action}`);
+  handle(operation: XmlElement, c: Context): Response | null {
+    console.log(`Handling: ${operation.local}`);
 
-    switch (action as MediaAction) {
+    switch (operation.local) {
       case "GetProfiles":
         return this.metadataResponse(c, getProfiles);
       case "GetVideoSources":
         return this.metadataResponse(c, getVideoSources);
       case "GetAudioSources":
         return this.metadataResponse(c, getAudioSources);
+      case "GetProfile":
       case "GetStreamUri":
-        return this.getStreamUri(c);
+        return this.profileResponse(c, operation);
+      case "GetServiceCapabilities":
+        return soapResponse(c, getMediaServiceCapabilities(this.params.cameras.length));
       case "GetSnapshotUri":
-        return this.getSnapshotUri(c);
+        return soapFault(c, "JPEG snapshots are unavailable", {
+          status: 500, code: "Receiver", subcode: "ActionNotSupported",
+        });
       default:
         return null;
     }
   }
 
-  private soapResponse(c: Context, xml: string): Response {
-    return c.body(xml, 200, {
-      "Content-Type": "application/soap+xml",
+  private metadataPending(c: Context): Response {
+    return soapFault(c, "Camera stream metadata is initializing. Retry this request.", {
+      code: "Receiver", status: 503,
     });
-  }
-
-  private profileTokenFromBody(c: Context): string {
-    const body: string = c.get("soapBody") ?? "";
-    const match = body.match(/<ProfileToken[^>]*>([^<]+)<\/ProfileToken>/);
-    return match?.[1] ?? this.params.cameras[0].profileToken;
   }
 
   private metadataResponse(c: Context, render: (cameras: Camera[]) => string): Response {
     const cameras = this.params.cameras.filter((camera) => camera.discoverable);
-    if (cameras.length === 0 && this.params.cameras.length > 0) {
-      return c.body(envelope(`
-<s:Fault>
-  <s:Code><s:Value>s:Receiver</s:Value></s:Code>
-  <s:Reason><s:Text xml:lang="en">Camera stream metadata is initializing. Retry this request.</s:Text></s:Reason>
-</s:Fault>`), 503, {
-        "Content-Type": "application/soap+xml",
-        "Retry-After": "1",
-        "Cache-Control": "no-store",
-      });
+    if (cameras.length === 0 && this.params.cameras.length > 0) return this.metadataPending(c);
+    return soapResponse(c, render(cameras));
+  }
+
+  private profileResponse(c: Context, operation: XmlElement): Response {
+    let token: string | undefined;
+    try {
+      token = operationParameter(operation, "ProfileToken", MEDIA_NS);
+    } catch (error) {
+      return soapFault(c, (error as Error).message, { subcode: "InvalidArgVal" });
     }
+    const { cameras } = this.params;
+    const streamUri = operation.local === "GetStreamUri";
+    // Legacy clients can omit the stream URI token for the usual single-camera endpoint.
+    const camera = token === undefined && streamUri && cameras.length === 1
+      ? cameras[0]
+      : cameras.find((candidate) => candidate.profileToken === token);
+    if (!camera) return soapFault(c, "Unknown or missing profile token", { subcode: "NoProfile" });
 
-    return this.soapResponse(c, render(cameras));
+    if (streamUri) return this.streamUriResponse(c, operation, camera);
+    if (!camera.discoverable) return this.metadataPending(c);
+    return soapResponse(c, getProfile(camera));
   }
 
-  private getStreamUri(c: Context): Response {
-    return this.soapResponse(
-      c,
-      getStreamUri(
-        this.params.cameras,
-        this.profileTokenFromBody(c),
-        this.params.host,
-        this.params.rtspPort
-      )
-    );
-  }
-
-  private getSnapshotUri(c: Context): Response {
-    return this.soapResponse(
-      c,
-      getSnapshotUri(
-        this.params.cameras,
-        this.profileTokenFromBody(c),
-        this.params.host,
-        this.params.rtspPort
-      )
-    );
+  private streamUriResponse(c: Context, operation: XmlElement, camera: Camera): Response {
+    try {
+      const setup = parameterElement(operation, "StreamSetup", MEDIA_NS);
+      if (setup) {
+        // Some clients use the media service's default namespace for nested setup fields.
+        const stream = operationParameter(setup, "Stream", ONVIF_SCHEMA_NS, MEDIA_NS)?.trim();
+        const transport = parameterElement(setup, "Transport", ONVIF_SCHEMA_NS, MEDIA_NS);
+        const protocol = transport && operationParameter(transport, "Protocol", ONVIF_SCHEMA_NS, MEDIA_NS)?.trim();
+        if (stream === "RTP-Multicast") {
+          return soapFault(c, "Multicast streaming is unavailable", { subcode: "InvalidMulticastSettings" });
+        }
+        if (stream !== "RTP-Unicast" || (protocol !== "UDP" && protocol !== "RTSP" && protocol !== "TCP") ||
+            transport?.children.some((child) => child.local === "Tunnel")) {
+          throw new Error("Unsupported stream setup");
+        }
+      }
+    } catch (error) {
+      return soapFault(c, (error as Error).message, { subcode: "InvalidStreamSetup" });
+    }
+    return soapResponse(c, getStreamUri(camera, this.params.host, this.params.rtspPort));
   }
 }

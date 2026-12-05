@@ -2,16 +2,23 @@ import { envelope } from "../../utils/envelope";
 
 export function getSystemDateAndTime(): string {
   const now = new Date();
-
   return envelope(`
-<GetSystemDateAndTimeResponse xmlns="http://www.onvif.org/ver10/device/wsdl">
+<GetSystemDateAndTimeResponse xmlns="http://www.onvif.org/ver10/device/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">
   <SystemDateAndTime>
-    <UTCDateTime>
-      <Time><Hour>${now.getUTCHours()}</Hour><Minute>${now.getUTCMinutes()}</Minute><Second>${now.getUTCSeconds()}</Second></Time>
-      <Date><Year>${now.getUTCFullYear()}</Year><Month>${
-    now.getUTCMonth() + 1
-  }</Month><Day>${now.getUTCDate()}</Day></Date>
-    </UTCDateTime>
+    <tt:DateTimeType>Manual</tt:DateTimeType>
+    <tt:DaylightSavings>false</tt:DaylightSavings>
+    <tt:UTCDateTime>
+      <tt:Time>
+        <tt:Hour>${now.getUTCHours()}</tt:Hour>
+        <tt:Minute>${now.getUTCMinutes()}</tt:Minute>
+        <tt:Second>${now.getUTCSeconds()}</tt:Second>
+      </tt:Time>
+      <tt:Date>
+        <tt:Year>${now.getUTCFullYear()}</tt:Year>
+        <tt:Month>${now.getUTCMonth() + 1}</tt:Month>
+        <tt:Day>${now.getUTCDate()}</tt:Day>
+      </tt:Date>
+    </tt:UTCDateTime>
   </SystemDateAndTime>
 </GetSystemDateAndTimeResponse>`);
 }

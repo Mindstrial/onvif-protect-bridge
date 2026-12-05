@@ -1,26 +1,17 @@
 import { Hono } from "hono";
 import type { MediaController } from "../controllers/MediaController";
-import { soapMiddleware } from "../middleware/soap.middleware";
+import { soapMiddleware, type SoapVariables } from "../middleware/soap.middleware";
+import { MEDIA_NS } from "../utils/soapParser";
+import { soapFault } from "../utils/soapResponse";
 
-type Variables = {
-  soapAction: string;
-  soapBody: string;
-};
+export function createMediaRoutes(controller: MediaController): Hono<{ Variables: SoapVariables }> {
+  const router = new Hono<{ Variables: SoapVariables }>();
 
-export function createMediaRoutes(
-  controller: MediaController
-): Hono<{ Variables: Variables }> {
-  const router = new Hono<{ Variables: Variables }>();
-
-  router.post("/", soapMiddleware, (c) => {
-    const action = c.get("soapAction") as string;
-    const response = controller.handle(action, c);
-
-    if (!response) {
-      return c.text(`Unsupported Media action: ${action}`, 500);
-    }
-
-    return response;
+  router.post("/", soapMiddleware(MEDIA_NS), (c) => {
+    const operation = c.get("soapOperation");
+    return controller.handle(operation, c) ?? soapFault(c, "Unsupported Media action", {
+      status: 500, subcode: "UnknownAction",
+    });
   });
 
   return router;

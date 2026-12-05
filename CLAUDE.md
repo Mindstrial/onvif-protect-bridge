@@ -49,7 +49,7 @@ src/
     CameraLoader.ts    — loads a single Camera from env vars
   domain/Camera.ts     — value object: id, name, rtspUrl, port, UUID; rtspUri() → mediamtx path
   middleware/
-    soap.middleware.ts — extracts SOAP action name from body; stores action+body in Hono ctx
+    soap.middleware.ts — parses bounded SOAP XML and checks action declarations
   routes/
     device.routes.ts   — POST /onvif/device_service → DeviceController
     media.routes.ts    — POST /onvif/media_service  → MediaController
@@ -61,7 +61,7 @@ src/
     media/             — one file per ONVIF media action (GetProfiles, GetStreamUri, …)
   utils/
     envelope.ts        — wraps XML in a SOAP envelope
-    soapParser.ts      — extracts action name from SOAP body
+    soapParser.ts      — parses SOAP envelopes and operation parameters
     getLocalIPv4.ts    — auto-detects LAN IP when HOST_IP is not set
 ws-discovery.ts        — UDP multicast listener; answers WS-Discovery Probe with a ProbeMatch
 ```
@@ -75,7 +75,7 @@ ws-discovery.ts        — UDP multicast listener; answers WS-Discovery Probe wi
 
 ### SOAP Flow
 
-Every ONVIF request is a `POST` with a SOAP envelope. `soapMiddleware` parses the action name from `<s:Body>` and stores it in Hono context variables (`soapAction`, `soapBody`). The controller reads `soapAction` and dispatches to the appropriate service function. Responses use `Content-Type: application/soap+xml`.
+Every ONVIF request is a `POST` with a SOAP envelope. `soapMiddleware` stores the parsed operation and envelope version in Hono context (`soapOperation`, `soapVersion`). The routes dispatch by the operation's local name. Responses use the request's SOAP version and its corresponding media type.
 
 ### XAddr URLs and Protect Compatibility
 

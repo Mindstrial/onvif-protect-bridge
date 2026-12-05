@@ -5,3 +5,5 @@ export function cameraNameScope(cameraName: string): string {
   );
   return `onvif://www.onvif.org/name/${segment}`;
 }
+export const streamingScope = "onvif://www.onvif.org/Profile/Streaming";
+export const videoEncoderScope = "onvif://www.onvif.org/type/video_encoder";

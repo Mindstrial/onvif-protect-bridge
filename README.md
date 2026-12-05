@@ -221,13 +221,30 @@ audio:
 ## Supported ONVIF Actions
 
 - `GetSystemDateAndTime`
-- `GetCapabilities` / `GetServices` / `GetScopes`
+- `GetCapabilities` / `GetServices` / `GetScopes` / `GetServiceCapabilities`
 - `GetDeviceInformation`
 - `GetUsers`
-- `GetProfiles` / `GetVideoSources`
+- `GetProfiles` / `GetProfile` / `GetVideoSources`
 - `GetAudioSources`
 - `GetStreamUri`
-- `GetSnapshotUri`
+
+### SOAP and Protect compatibility
+
+The bridge accepts SOAP 1.1 and 1.2 with qualified or unqualified ONVIF operations. It dispatches the single operation in the SOAP Body. Nonempty `SOAPAction`, SOAP 1.2 Content-Type `action`, and WS-Addressing Action values must agree with that operation. SOAP requests use UTF-8 XML 1.0 and are capped at 64 KiB, 32 levels of nesting, and 1,024 elements. DTDs, custom entities, and processing instructions are rejected.
+
+The profile and source tokens, RTSP paths, and SOAP endpoint URLs carry over from earlier versions. Profile members now use the ONVIF schema namespace, and service discovery describes one Device service and one Media service. Capabilities report unicast RTP over RTSP/TCP. The bridge has no ONVIF user database, so `GetUsers` returns an empty list. `GetSnapshotUri` faults because the bridge has no JPEG snapshot endpoint.
+
+`GetProfile` and `GetStreamUri` fault for an unknown profile token. A single-camera endpoint still accepts a `GetStreamUri` request without a token, and a request without `StreamSetup` still gets the stable RTSP URI. Media metadata calls continue to return HTTP 503 with `Retry-After` during initialization. Protect may cache capabilities and profile details, so verify them during a fresh adoption. Existing Docker Compose environment variables and YAML need no edits.
+
+Before fresh adoption, record each camera’s current UUID, MAC address, SOAP addresses, profile token, RTSP URI, and expected audio tracks. After updating the bridge, verify that `/health` reaches its expected metadata state, check Hello and ProbeMatch from the Protect network, and verify `GetProfiles`, `GetProfile`, `GetVideoSources`, `GetAudioSources`, and `GetStreamUri` on all three endpoints. Open each RTSP URI and verify its actual video and audio tracks. Fresh-adopt one camera first, check live video, audio where enabled, and recorded playback, then repeat for the other two. Restart one bridge container to verify stable identity and recovery.
+
+### ONVIF schema tests
+
+The default test suite uses local fixtures and the HTTP test server. To also run the schema checks, point `ONVIF_SPECS_DIR` at a checkout of the ONVIF specs repository, install Python `xmlschema`, and set `XML_CATALOG_FILES` to a local XML catalog with `system` entries for the official schemas imported by `onvif.xsd` and their transitive imports. Set `ONVIF_SCHEMA_PYTHON` if the validator uses a separate virtual environment. For WS-Discovery schema checks, set `WS_DISCOVERY_XSD` to the local 2005/04 schema and include its WS-Addressing import in the catalog. That check uses `xmllint`. Both validators use local schema files. [ONVIF WSDL and XSD sources](https://github.com/onvif/specs/tree/development/wsdl) · [WS-Discovery 2005/04 schema](https://schemas.xmlsoap.org/ws/2005/04/discovery/ws-discovery.xsd)
+
+```sh
+npx vitest run tests/onvifSchema.test.ts tests/wsDiscovery.test.ts
+```
 
 ## Contributing
 

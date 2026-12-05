@@ -1,7 +1,12 @@
 import crypto from "crypto";
 import dgram from "dgram";
 import type { Camera } from "./src/domain/Camera";
-import { cameraNameScope } from "./src/utils/onvifScopes";
+import { cameraNameScope, streamingScope, videoEncoderScope } from "./src/utils/onvifScopes";
+import { escapeXml } from "./src/utils/escapeXml";
+import { parseSoap } from "./src/utils/soapParser";
+
+const DISCOVERY_NS = "http://schemas.xmlsoap.org/ws/2005/04/discovery";
+const ADDRESSING_NS = "http://schemas.xmlsoap.org/ws/2004/08/addressing";
 
 export class WSDiscoveryServer {
   private socket: dgram.Socket;
@@ -11,6 +16,7 @@ export class WSDiscoveryServer {
   private readonly discoveryPort = 3702;
   private readonly hostIp: string;
   private readonly instanceId = Math.floor(Date.now() / 1000);
+  private messageNumber = 0;
   private readonly announcements = new Map<Camera, ReturnType<typeof setTimeout>>();
   private listening = false;
 
@@ -49,21 +55,23 @@ export class WSDiscoveryServer {
   }
 
   private handleProbe(msg: Buffer, rinfo: dgram.RemoteInfo): void {
-    const xml = msg.toString();
-
-    if (!/<(?:[\w.-]+:)?Probe(?:[\s/>])/.test(xml)) return;
-
-    console.log(`Probe received from ${rinfo.address}`);
-
-    const messageIdMatch = xml.match(/<[^:>]+:MessageID[^>]*>([^<]+)<\/[^:>]+:MessageID>/);
-    if (!messageIdMatch) {
-      console.warn("Probe without MessageID, ignoring");
+    let messageId: string;
+    try {
+      const { header, operation } = parseSoap(new TextDecoder("utf-8", { fatal: true }).decode(msg));
+      if (operation.local !== "Probe" || operation.uri !== DISCOVERY_NS) return;
+      const ids = header?.children.filter(({ local, uri }) =>
+        local === "MessageID" && (uri === ADDRESSING_NS || uri === "http://www.w3.org/2005/08/addressing"));
+      if (ids?.length !== 1 || ids[0].children.length) return;
+      messageId = ids[0].text.trim();
+      if (!/^[a-z][a-z0-9+.-]*:[^\s]+$/i.test(messageId)) return;
+    } catch {
       return;
     }
+    console.log(`Probe received from ${rinfo.address}`);
 
     for (const cam of this.cameras) {
       if (!cam.discoverable) continue;
-      const response = this.buildProbeResponse(messageIdMatch[1], cam);
+      const response = this.buildProbeResponse(messageId, cam);
       const sock = this.sendSockets.get(cam.id) ?? this.socket;
       sock.send(response, rinfo.port, rinfo.address);
     }
@@ -76,8 +84,7 @@ export class WSDiscoveryServer {
     const timer = setTimeout(() => {
       const hello = this.discoveryEnvelope(`
     <w:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To>
-    <w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Hello</w:Action>
-    <d:AppSequence InstanceId="${this.instanceId}" MessageNumber="1"/>`, `
+    <w:Action>${DISCOVERY_NS}/Hello</w:Action>`, `
     <d:Hello>${this.endpoint(cam)}
     </d:Hello>`);
       const sock = this.sendSockets.get(cam.id) ?? this.socket;
@@ -91,11 +98,12 @@ export class WSDiscoveryServer {
   private discoveryEnvelope(header: string, body: string): string {
     return `<?xml version="1.0" encoding="UTF-8"?>
 <e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope"
-            xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing"
-            xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery"
+            xmlns:w="${ADDRESSING_NS}"
+            xmlns:d="${DISCOVERY_NS}"
             xmlns:dn="http://www.onvif.org/ver10/network/wsdl">
   <e:Header>
     <w:MessageID>uuid:${crypto.randomUUID()}</w:MessageID>${header}
+    <d:AppSequence InstanceId="${this.instanceId}" MessageNumber="${++this.messageNumber}"/>
   </e:Header>
   <e:Body>${body}
   </e:Body>
@@ -104,9 +112,9 @@ export class WSDiscoveryServer {
 
   private buildProbeResponse(relatesTo: string, cam: Camera): string {
     return this.discoveryEnvelope(`
-    <w:RelatesTo>${relatesTo}</w:RelatesTo>
-    <w:To>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</w:To>
-    <w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/ProbeMatches</w:Action>`, `
+    <w:RelatesTo>${escapeXml(relatesTo)}</w:RelatesTo>
+    <w:To>${ADDRESSING_NS}/role/anonymous</w:To>
+    <w:Action>${DISCOVERY_NS}/ProbeMatches</w:Action>`, `
     <d:ProbeMatches>
       <d:ProbeMatch>${this.endpoint(cam)}
       </d:ProbeMatch>
@@ -116,11 +124,11 @@ export class WSDiscoveryServer {
   private endpoint(cam: Camera): string {
     return `
         <w:EndpointReference>
-          <w:Address>urn:uuid:${cam.deviceUuid}</w:Address>
+          <w:Address>urn:uuid:${escapeXml(cam.deviceUuid)}</w:Address>
         </w:EndpointReference>
         <d:Types>dn:NetworkVideoTransmitter</d:Types>
-        <d:Scopes>${cameraNameScope(cam.name)} onvif://www.onvif.org/Profile/Streaming</d:Scopes>
-        <d:XAddrs>http://${cam.ip ?? this.hostIp}:${cam.port}/onvif/device_service</d:XAddrs>
+        <d:Scopes>${cameraNameScope(cam.name)} ${streamingScope} ${videoEncoderScope}</d:Scopes>
+        <d:XAddrs>${escapeXml(`http://${cam.ip ?? this.hostIp}:${cam.port}/onvif/device_service`)}</d:XAddrs>
         <d:MetadataVersion>1</d:MetadataVersion>`;
   }
 

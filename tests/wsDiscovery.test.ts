@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { execFileSync } from "node:child_process";
 import dgram from "node:dgram";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Camera } from "../src/domain/Camera";
@@ -15,7 +16,13 @@ class FixtureSocket extends EventEmitter {
 }
 
 const remote = { port: 40000, address: "192.0.2.11" };
-const probe = Buffer.from("<w:MessageID>urn:uuid:probe</w:MessageID><d:Probe/>");
+const probe = Buffer.from(`
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+  xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+  xmlns:discovery="http://schemas.xmlsoap.org/ws/2005/04/discovery">
+  <s:Header><a:MessageID>urn:uuid:probe</a:MessageID></s:Header>
+  <s:Body><discovery:Probe/></s:Body>
+</s:Envelope>`);
 const host = "192.0.2.10";
 let socket: FixtureSocket;
 let discovery: WSDiscoveryServer | undefined;
@@ -125,9 +132,45 @@ it.each([
   expect(decodeURIComponent(segment)).toBe(name);
   for (const xml of [hello, match]) {
     expect(xml).toContain(
-      `<d:Scopes>onvif://www.onvif.org/name/${segment} onvif://www.onvif.org/Profile/Streaming</d:Scopes>`
+      `<d:Scopes>onvif://www.onvif.org/name/${segment} onvif://www.onvif.org/Profile/Streaming onvif://www.onvif.org/type/video_encoder</d:Scopes>`
     );
     expect(xml).toContain(`<w:Address>urn:uuid:${cam.deviceUuid}</w:Address>`);
     expect(xml).toContain(`<d:XAddrs>http://${host}:${cam.port}/onvif/device_service</d:XAddrs>`);
+  }
+});
+
+it("escapes the Probe MessageID and sequences Hello and ProbeMatch", () => {
+  const ready = camera("ready");
+  ready.updateStreamMetadata({ video: {} });
+  start([ready]);
+  vi.runAllTimers();
+  socket.emit("message", Buffer.from(probe.toString().replace("urn:uuid:probe", "urn:probe:x&amp;y")), remote);
+  const [[hello], [match]] = socket.send.mock.calls;
+  expect(hello).toMatch(/<d:AppSequence InstanceId="\d+" MessageNumber="1"\/>/);
+  expect(match).toMatch(/<d:AppSequence InstanceId="\d+" MessageNumber="2"\/>/);
+  expect(match).toContain("<w:RelatesTo>urn:probe:x&amp;y</w:RelatesTo>");
+});
+
+it("ignores malformed Probes and MessageID elements outside the SOAP Header", () => {
+  start([camera("ready", false)]);
+  socket.emit("message", Buffer.from(probe.toString().replace("</s:Header>", "</s:Body>")), remote);
+  socket.emit("message", Buffer.from(probe.toString().replace(/<s:Header>.*<\/s:Header>/,
+    "<s:Header/>").replace("<discovery:Probe/>", "<discovery:Probe><a:MessageID>urn:fake</a:MessageID></discovery:Probe>")), remote);
+  expect(socket.send).not.toHaveBeenCalled();
+});
+
+it.skipIf(!process.env.WS_DISCOVERY_XSD)("validates Hello and ProbeMatch bodies against the WS-Discovery schema", () => {
+  const ready = camera("ready");
+  ready.updateStreamMetadata({ video: {} });
+  start([ready]);
+  vi.runAllTimers();
+  socket.emit("message", probe, remote);
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  for (const [xml] of socket.send.mock.calls) {
+    const body = xml.match(/<e:Body>([\s\S]+)<\/e:Body>/)[1].trim();
+    const namespaces = xml.match(/xmlns:\w+="[^"]+"/g).join(" ");
+    const document = body.replace(/^<d:\w+/, (tag: string) => `${tag} ${namespaces}`);
+    execFileSync("xmllint", ["--nonet", "--noout", "--schema", process.env.WS_DISCOVERY_XSD!, "-"],
+      { input: document, stdio: "pipe" });
   }
 });

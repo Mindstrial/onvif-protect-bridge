@@ -38,12 +38,12 @@ describe("RTSP stream metadata", () => {
     });
     expect(camera.audio).toEqual({ encoding: "AAC", sampleRate: 16000, channels: 1, bitrate: 32 });
     const profiles = getProfiles([camera]);
-    expect(profiles).toContain('<Bounds x="0" y="0" width="1600" height="1200"/>');
-    expect(profiles).toContain("<SourceToken>vs_cam1</SourceToken>");
-    expect(profiles).toContain("<Width>1600</Width>");
-    expect(profiles).toContain("<Height>1200</Height>");
-    expect(profiles).toContain("<FrameRateLimit>20</FrameRateLimit>");
-    expect(profiles).toContain("<H264Profile>Main</H264Profile>");
+    expect(profiles).toContain('<tt:Bounds x="0" y="0" width="1600" height="1200"/>');
+    expect(profiles).toContain("<tt:SourceToken>vs_cam1</tt:SourceToken>");
+    expect(profiles).toContain("<tt:Width>1600</tt:Width>");
+    expect(profiles).toContain("<tt:Height>1200</tt:Height>");
+    expect(profiles).toContain("<tt:FrameRateLimit>20</tt:FrameRateLimit>");
+    expect(profiles).toContain("<tt:H264Profile>Main</tt:H264Profile>");
     expect(profiles).toContain("<tt:SampleRate>16</tt:SampleRate>");
     expect(profiles).toContain("<tt:SourceToken>as_cam1</tt:SourceToken>");
     const videoSources = getVideoSources([camera]);
@@ -120,8 +120,8 @@ describe("RTSP stream metadata", () => {
     expect(profiles).not.toContain("VideoEncoderConfiguration");
     expect(profiles).not.toContain("AudioEncoderConfiguration");
     const unknownProfile = fromProbe({ streams: [{ ...aqara, profile: "High 10" }] });
-    expect(getProfiles([unknownProfile])).toContain("<Encoding>H264</Encoding>");
-    expect(getProfiles([unknownProfile])).not.toContain("<H264Profile>");
+    expect(getProfiles([unknownProfile])).toContain("<tt:Encoding>H264</tt:Encoding>");
+    expect(getProfiles([unknownProfile])).not.toContain("<tt:H264Profile>");
   });
 
   it.each([

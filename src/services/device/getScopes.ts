@@ -1,5 +1,5 @@
 import { envelope } from "../../utils/envelope";
-import { cameraNameScope } from "../../utils/onvifScopes";
+import { cameraNameScope, streamingScope, videoEncoderScope } from "../../utils/onvifScopes";
 
 export function getScopes(cameraName: string): string {
   return envelope(`
@@ -7,11 +7,11 @@ export function getScopes(cameraName: string): string {
                            xmlns:tt="http://www.onvif.org/ver10/schema">
       <tds:Scopes>
         <tt:ScopeDef>Fixed</tt:ScopeDef>
-        <tt:ScopeItem>onvif://www.onvif.org/type/video_encoder</tt:ScopeItem>
+        <tt:ScopeItem>${videoEncoderScope}</tt:ScopeItem>
       </tds:Scopes>
       <tds:Scopes>
         <tt:ScopeDef>Fixed</tt:ScopeDef>
-        <tt:ScopeItem>onvif://www.onvif.org/Profile/Streaming</tt:ScopeItem>
+        <tt:ScopeItem>${streamingScope}</tt:ScopeItem>
       </tds:Scopes>
       <tds:Scopes>
         <tt:ScopeDef>Fixed</tt:ScopeDef>

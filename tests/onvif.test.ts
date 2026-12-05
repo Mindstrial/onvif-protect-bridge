@@ -68,9 +68,9 @@ describe("ONVIF Server Integration Tests", () => {
       );
 
       expect(response).toContain("GetSystemDateAndTimeResponse");
-      expect(response).toContain("<UTCDateTime>");
-      expect(response).toContain("<Hour>");
-      expect(response).toContain("<Year>");
+      expect(response).toContain("<tt:UTCDateTime>");
+      expect(response).toContain("<tt:Hour>");
+      expect(response).toContain("<tt:Year>");
     });
 
     it("should handle GetDeviceInformation", async () => {
@@ -93,7 +93,7 @@ describe("ONVIF Server Integration Tests", () => {
 
       expect(response).toContain("GetServicesResponse");
       expect(response).toContain("/onvif/media_service</XAddr>");
-      expect(response).toContain("<RTP_TCP>true</RTP_TCP>");
+      expect(response).toContain('RTP_RTSP_TCP="true"');
     });
   });
 
@@ -106,7 +106,7 @@ describe("ONVIF Server Integration Tests", () => {
 
       expect(response).toContain("GetProfilesResponse");
       expect(response).toContain('<Profiles token="profile_');
-      expect(response).toContain("<Encoding>H264</Encoding>");
+      expect(response).toContain("<tt:Encoding>H264</tt:Encoding>");
     });
 
     it("should handle GetStreamUri", async () => {
@@ -119,8 +119,8 @@ describe("ONVIF Server Integration Tests", () => {
       );
 
       expect(response).toContain("GetStreamUriResponse");
-      expect(response).toContain("<Uri>rtsp://");
-      expect(response).toContain("<InvalidAfterConnect>false</InvalidAfterConnect>");
+      expect(response).toContain("<tt:Uri>rtsp://");
+      expect(response).toContain("<tt:InvalidAfterConnect>false</tt:InvalidAfterConnect>");
     });
 
     it("should expose a video source matching the profile source token", async () => {
@@ -128,7 +128,7 @@ describe("ONVIF Server Integration Tests", () => {
         '<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>');
       const sources = await soapRequest("/onvif/media_service",
         '<GetVideoSources xmlns="http://www.onvif.org/ver10/media/wsdl"/>');
-      const token = profiles.match(/<SourceToken>([^<]+)<\/SourceToken>/)?.[1];
+      const token = profiles.match(/<tt:SourceToken>([^<]+)<\/tt:SourceToken>/)?.[1];
       expect(token).toBeTruthy();
       expect(sources).toContain(`<VideoSources token="${token}">`);
       expect(sources).toContain("<tt:Resolution>");
@@ -204,7 +204,7 @@ it("returns an encoded name scope and XML-escaped display names over SOAP", asyn
 
   const profiles = await mediaRequest([camera], "GetProfiles");
   expect(profiles.status).toBe(200);
-  expect(await profiles.text()).toContain(`<Name>${escapedName}</Name>`);
+  expect(await profiles.text()).toContain(`<tt:Name>${escapedName}</tt:Name>`);
 });
 
 describe("ONVIF audio metadata", () => {
@@ -222,7 +222,7 @@ describe("ONVIF audio metadata", () => {
 
   it("adds linked audio configurations to enabled profiles only", async () => {
     const response = await readyMediaRequest("GetProfiles");
-    expect(response).toContain('<Profiles token="profile_video">');
+    expect(response).toContain('<Profiles token="profile_video" fixed="true">');
     expect(response).not.toContain('token="asc_video"');
     expect(response).not.toContain('token="aec_video"');
     expect(response).toContain('<tt:AudioSourceConfiguration token="asc_audio">');
@@ -254,7 +254,7 @@ describe("ONVIF media requests during initialization", () => {
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("1");
     const xml = await response.text();
-    expect(xml).toContain("<s:Fault>");
+    expect(xml).toContain("<s:Fault");
     expect(xml).not.toContain(`${action}Response`);
   });
 
@@ -268,7 +268,7 @@ describe("ONVIF media requests during initialization", () => {
     expect(profiles.status).toBe(200);
     const xml = await profiles.text();
     expect(xml).toContain('token="profile_ready"');
-    expect(xml).toContain("<Width>2560</Width>");
+    expect(xml).toContain("<tt:Width>2560</tt:Width>");
     expect(xml).not.toContain('token="profile_pending"');
     expect(await (await mediaRequest(cameras, "GetAudioSources")).text()).not.toContain("as_pending");
 
@@ -276,5 +276,131 @@ describe("ONVIF media requests during initialization", () => {
     const afterTimeout = await mediaRequest(cameras, "GetProfiles");
     expect(afterTimeout.status).toBe(200);
     expect(await afterTimeout.text()).toContain('token="profile_pending"');
+  });
+});
+
+describe("ONVIF SOAP routes and token references", () => {
+  const name = 'Entry & Garage';
+  const camera = new Camera({ ...base, id: "garage&drive", name,
+    audio: { enabled: true, bitrate: 48 }, video: { frameRate: 30 } });
+  const pending = new Camera({ ...base, id: "waiting" });
+  camera.updateStreamMetadata({
+    video: { encoding: "H264", width: 2560, height: 1440, frameRate: 24, bitrate: 3200, h264Profile: "High" },
+    audio: { encoding: "AAC", sampleRate: 48000, bitrate: 64, channels: 2 },
+  });
+  const camera2 = new Camera({ ...base, id: "other", metadata: { enabled: false } });
+  const mediaController = new MediaController({ cameras: [camera2, camera, pending], host: "localhost", rtspPort: 8554 });
+  const deviceController = new DeviceController({ host: "localhost", port: 8080, cameraId: camera.id, cameraName: name });
+  const app = new Hono()
+    .route("/onvif/media_service", createMediaRoutes(mediaController))
+    .route("/onvif/device_service", createDeviceRoutes(deviceController));
+
+  function media(body: string) {
+    return app.request("/onvif/media_service", soapRequestOptions(
+      body.replace(/^(<m:[\w]+)/, '$1 xmlns:m="http://www.onvif.org/ver10/media/wsdl"')
+    ));
+  }
+
+  it("uses the same profile, video and audio configuration tokens across responses", async () => {
+    const profiles = await (await media("<m:GetProfiles/>")).text();
+    const profileToken = profiles.match(/<Profiles token="(profile_garage[^"]+)"/)?.[1];
+    expect(profileToken).toBe("profile_garage&amp;drive");
+    const profile = await (await media(
+      `<m:GetProfile><m:ProfileToken>${profileToken}</m:ProfileToken></m:GetProfile>`)).text();
+    const profileContents = profiles.match(/<Profiles token="profile_garage[^"]+" fixed="true">([\s\S]*?)<\/Profiles>/)?.[1];
+    expect(profileContents).toBeTruthy();
+    expect(profile).toContain(`<Profile token="${profileToken}" fixed="true">${profileContents}</Profile>`);
+    for (const token of ["vsc_", "vec_", "asc_", "aec_"]) {
+      expect(profile).toContain(`token="${token}garage&amp;drive"`);
+    }
+    const video = await (await media("<m:GetVideoSources/>")).text();
+    const audio = await (await media("<m:GetAudioSources/>")).text();
+    expect(video).toContain('<VideoSources token="vs_garage&amp;drive">');
+    expect(profile).toContain("<tt:SourceToken>vs_garage&amp;drive</tt:SourceToken>");
+    expect(audio).toContain('<AudioSources token="as_garage&amp;drive">');
+    expect(profile).toContain("<tt:SourceToken>as_garage&amp;drive</tt:SourceToken>");
+    expect(video).toContain("<tt:Framerate>30</tt:Framerate>");
+    expect(video).toContain("<tt:Width>2560</tt:Width>");
+    expect(audio).toContain("<tt:Channels>2</tt:Channels>");
+    expect(profile).toContain("<tt:FrameRateLimit>30</tt:FrameRateLimit>");
+    expect(profile).toContain("<tt:BitrateLimit>3200</tt:BitrateLimit>");
+    expect(profile).toContain("<tt:H264Profile>High</tt:H264Profile>");
+    expect(profile).toContain("<tt:SampleRate>48</tt:SampleRate>");
+    expect(profile).toContain("<tt:Bitrate>48</tt:Bitrate>");
+
+    const stream = await media(`<m:GetStreamUri xmlns:tt="http://www.onvif.org/ver10/schema">
+      <m:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></m:StreamSetup>
+      <m:ProfileToken>${profileToken}</m:ProfileToken>
+    </m:GetStreamUri>`);
+    expect(stream.status).toBe(200);
+    expect(await stream.text()).toContain("<tt:Uri>rtsp://localhost:8554/garage&amp;drive</tt:Uri>");
+  });
+
+  it("returns retryable GetProfile faults for a requested pending camera", async () => {
+    const response = await media("<m:GetProfile><m:ProfileToken>profile_waiting</m:ProfileToken></m:GetProfile>");
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("1");
+  });
+
+  it("accepts legacy clients that qualify nested stream setup fields with the service namespace", async () => {
+    const response = await app.request("/onvif/media_service",
+      soapRequestOptions(`<GetStreamUri xmlns="http://www.onvif.org/ver10/media/wsdl">
+        <StreamSetup><Stream>RTP-Unicast</Stream><Transport><Protocol>RTSP</Protocol></Transport></StreamSetup>
+        <ProfileToken>profile_other</ProfileToken>
+      </GetStreamUri>`));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("<tt:Uri>rtsp://localhost:8554/other</tt:Uri>");
+  });
+
+  it("faults instead of routing an injected or unknown profile token to another stream", async () => {
+    const response = await media(`<m:GetStreamUri><m:ProfileToken>&lt;injected/&gt;</m:ProfileToken></m:GetStreamUri>`);
+    expect(response.status).toBe(400);
+    const xml = await response.text();
+    expect(xml).toContain("ter:NoProfile");
+    expect(xml).not.toContain("<injected/>");
+    expect(xml).not.toContain("rtsp://");
+  });
+
+  it("rejects an explicit unsupported transport and does not offer a fake snapshot URI", async () => {
+    const response = await media(`<m:GetStreamUri xmlns:tt="http://www.onvif.org/ver10/schema">
+      <m:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>HTTP</tt:Protocol></tt:Transport></m:StreamSetup>
+      <m:ProfileToken>profile_other</m:ProfileToken>
+    </m:GetStreamUri>`);
+    expect(await response.text()).toContain("ter:InvalidStreamSetup");
+    const snapshot = await media("<m:GetSnapshotUri/>");
+    expect(snapshot.status).toBe(500);
+    expect(await snapshot.text()).toContain("ter:ActionNotSupported");
+  });
+
+  it("answers SOAP 1.1 requests and faults using the SOAP 1.1 envelope and media type", async () => {
+    const ns = "http://schemas.xmlsoap.org/soap/envelope/";
+    const soap11 = async (action: string) => app.request("/onvif/media_service", {
+      method: "POST",
+      headers: { "Content-Type": "text/xml", SOAPAction: `"http://www.onvif.org/ver10/media/wsdl/${action}"` },
+      body: `<soap:Envelope xmlns:soap="${ns}"><soap:Body><${action}/></soap:Body></soap:Envelope>`,
+    });
+    const good = await soap11("GetProfiles");
+    expect(good.status).toBe(200);
+    expect(good.headers.get("Content-Type")).toContain("text/xml");
+    expect(await good.text()).toContain(`xmlns:s="${ns}"`);
+    const fault = await soap11("Unsupported");
+    expect(fault.status).toBe(500);
+    expect(fault.headers.get("Content-Type")).toContain("text/xml");
+    expect(await fault.text()).toContain("<faultcode>s:Client</faultcode>");
+  });
+
+  it("honors capability requests and advertises only the device and media endpoints", async () => {
+    const response = await app.request("/onvif/device_service",
+      soapRequestOptions("<GetServices><IncludeCapability>0</IncludeCapability></GetServices>"));
+    const services = await response.text();
+    expect((services.match(/<Service>/g) ?? []).length).toBe(2);
+    expect(services).toContain("<Namespace>http://www.onvif.org/ver10/device/wsdl</Namespace>");
+    expect(services).toContain("<Namespace>http://www.onvif.org/ver10/media/wsdl</Namespace>");
+    expect(services).not.toContain("<Capabilities>");
+    const caps = await app.request("/onvif/device_service",
+      soapRequestOptions("<GetCapabilities><Category>Media</Category></GetCapabilities>"));
+    const xml = await caps.text();
+    expect(xml).toContain("<tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP>");
+    expect(xml).not.toMatch(/<tt:(Device|PTZ|Events|Analytics)>/);
   });
 });
