@@ -2,7 +2,7 @@
 
 An ONVIF bridge that makes RTSP camera streams appear as genuine IP cameras in UniFi Protect.
 
-[Docker Image](https://hub.docker.com/repository/docker/eddwills95/onvif-protect-bridge/general)
+[GitHub Container Registry package](https://github.com/Mindstrial/onvif-protect-bridge/pkgs/container/onvif-protect-bridge)
 
 ## The Problem
 
@@ -30,7 +30,7 @@ Inside each container:
 **1. Clone and configure**
 
 ```bash
-git clone https://github.com/eddwills95/onvif-protect-bridge.git
+git clone https://github.com/Mindstrial/onvif-protect-bridge.git
 cd onvif-protect-bridge
 cp .env.template .env
 ```
@@ -46,13 +46,32 @@ CAM2_RTSP_URL=rtsp://admin:password@192.168.1.x:554/stream?channel=2
 
 **2. Set camera display names**
 
-Open `docker-compose.yml` and update the `CAMERA_NAME` value for each service to match your camera locations (e.g. `Front Door`, `Garage`). This is the name that appears in Protect.
+Open `docker-compose.yml` and keep one service per camera. Set each `CAMERA_NAME` to the name you want in Protect. Set the macvlan subnet and gateway to match your LAN, and give each camera an unused IP and a unique MAC address.
 
 **3. Deploy**
 
+The included `docker-compose.yml` defaults to `ghcr.io/mindstrial/onvif-protect-bridge:latest`. To pin all camera services to a published version, add an override to `.env`. Use a tag listed on the package page.
+
+```env
+BRIDGE_IMAGE=ghcr.io/mindstrial/onvif-protect-bridge:v1.2.3
+```
+
+To pin a single camera while the others use the shared default, edit its `image` in `docker-compose.yml`.
+
+```yaml
+services:
+  cam1:
+    image: ghcr.io/mindstrial/onvif-protect-bridge:v1.2.3
+```
+
+For a deployment pinned to a specific commit, set `BRIDGE_IMAGE` to `ghcr.io/mindstrial/onvif-protect-bridge:sha-<full-commit-sha>`, substituting the SHA from the package page. Repeat the commands below to update a deployment after changing its tag or when a new `latest` is published.
+
 ```bash
+docker compose pull
 docker compose up -d
 ```
+
+For a private package, first run `docker login ghcr.io -u YOUR_GITHUB_USERNAME` and enter a classic personal access token with `read:packages`. The account must have read access to the package. Public GHCR images support anonymous pulls. [GHCR authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 Protect will auto-discover the cameras via WS-Discovery within a minute. If they don't appear automatically, go to **Protect → Cameras → Add**.
 
@@ -78,6 +97,7 @@ Scroll down to the **Environment variables** section and add:
 
 | Name | Example value |
 |---|---|
+| `BRIDGE_IMAGE` (optional) | `ghcr.io/mindstrial/onvif-protect-bridge:v1.2.3` |
 | `NETWORK_INTERFACE` | `eth0` |
 | `CAM1_RTSP_URL` | `rtsp://admin:password@192.168.1.x:554/stream?channel=1` |
 | `CAM2_RTSP_URL` | `rtsp://admin:password@192.168.1.x:554/stream?channel=2` |
@@ -87,7 +107,7 @@ Add one row per camera.
 
 **3. Deploy**
 
-Click **Deploy the stack**. Portainer will pull `eddwills95/onvif-protect-bridge:latest` and start each container on its macvlan IP.
+Click **Deploy the stack**. Portainer will pull the selected GHCR image and start each container on its macvlan IP. For a private package, configure `ghcr.io` with your GitHub credentials in Portainer before deploying.
 
 > To add a camera later: edit the stack (Stacks → your stack → Editor), add the new service block and environment variable, then click **Update the stack**.
 
@@ -95,6 +115,7 @@ Click **Deploy the stack**. Portainer will pull `eddwills95/onvif-protect-bridge
 
 | Variable | Set in | Description |
 |---|---|---|
+| `BRIDGE_IMAGE` | `.env` | Image used for all camera services (default `ghcr.io/mindstrial/onvif-protect-bridge:latest`). |
 | `NETWORK_INTERFACE` | `.env` | macvlan parent interface (e.g. `eth0`, `eno1`) |
 | `CAM{n}_RTSP_URL` | `.env` | Upstream RTSP URL for camera n |
 | `CAMERA_ID` | `docker-compose.yml` | Unique ID per container (e.g. `cam1`) |
@@ -114,6 +135,8 @@ Click **Deploy the stack**. Portainer will pull `eddwills95/onvif-protect-bridge
 ## Optional audio
 
 Set `CAMERA_AUDIO_ENABLED: "true"` under the camera service's `environment` in Docker Compose. The defaults describe the Aqara G410's AAC-LC track at 16 kHz, mono, and about 32 kbps. The Reolink E1 Zoom tracks use the same codec, sample rate, and channel count. If their bitrate is unknown, the bridge advertises the 32 kbps default. Set `CAMERA_AUDIO_BITRATE` if you measure a different value.
+
+Optional ONVIF audio was verified on UniFi Protect 7.3.74.
 
 To configure the bridge from YAML, mount a file in the container and set `CAMERAS_CONFIG` to its path. Each file configures one camera.
 
@@ -157,9 +180,26 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org). Y
 | `feat!:` or `BREAKING CHANGE:` | `feat!: change config format` | Major — `2.0.0` |
 | `chore:`, `docs:`, `refactor:` | `chore: update readme` | No release |
 
-### Release process
+### Publishing Docker images
 
-Releases are fully automated. When a PR is merged to `main`, [semantic-release](https://semantic-release.gitbook.io) analyses the commits and — if there's a releasable change — creates a git tag and GitHub Release with a generated changelog. The Docker image is then built and pushed automatically with matching semver tags (`1.2.0`, `1.2`, `1`, `latest`).
+Enable workflows in the fork's **Actions** tab. If your organization restricts Actions or package creation, allow the actions used in `.github/workflows/release.yml` and allow this repository to publish container packages. For an existing package, grant this repository **Write** under **Manage Actions access**. The workflow uses the built-in `GITHUB_TOKEN` with `packages: write` on the Docker job. The repository can keep its default workflow permissions read-only. [Publishing with GitHub Actions](https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions)
+
+GitHub creates container packages as private by default. After the first publish, choose public visibility in the package settings if you want anonymous pulls. [Package visibility settings](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+
+The Release workflow runs the TypeScript checks and full test suite before building `linux/amd64` and `linux/arm64` images with Buildx and the GitHub Actions build cache. The image name comes from the repository owner and name, so this fork publishes to `ghcr.io/mindstrial/onvif-protect-bridge`.
+
+| Event | Image tags |
+|---|---|
+| Push to the default branch | `latest` and `sha-<full-commit-sha>` |
+| Push a Git tag matching `v*` | The Git tag, such as `v1.2.3`, and `sha-<full-commit-sha>` |
+| semantic-release creates a version tag | The new Git tag is added to the same default-branch image |
+
+Pull requests never publish images. The existing semantic-release automation creates a Git tag and GitHub Release when a change on the default branch `main` warrants a release. To publish a version manually, tag a commit that already contains the publishing workflow and push the tag to the fork.
+
+```bash
+git tag -a v1.2.3 -m "v1.2.3"
+git push origin refs/tags/v1.2.3
+```
 
 ## License
 
