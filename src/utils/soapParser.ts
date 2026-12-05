@@ -3,8 +3,8 @@ export function extractSoapAction(body: string): string | null {
   const bodyMatch = body.match(/<s:Body[^>]*>(.*?)<\/s:Body>/s);
   if (!bodyMatch) return null;
 
-  // Extract the first tag inside Body
-  const actionMatch = bodyMatch[1].match(/<(\w+)/);
+  // Extract the local name of the first tag inside Body.
+  const actionMatch = bodyMatch[1].match(/<(?:[\w.-]+:)?(\w+)/);
   return actionMatch ? actionMatch[1] : null;
 }
 

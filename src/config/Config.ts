@@ -1,22 +1,20 @@
 import { getLocalIPv4 } from "../utils/getLocalIPv4";
 
 export interface ConfigParams {
-  camerasConfigPath: string;
+  camerasConfigPath?: string;
   rtspStreamPort: number;
   hostIp: string;
 }
 
 export class Config {
-  public readonly camerasConfigPath: string;
+  public readonly camerasConfigPath: string | undefined;
   public readonly rtspStreamPort: number;
   public readonly hostIp: string;
   public readonly rtspHost: string;
 
   constructor(params?: Partial<ConfigParams>) {
     this.camerasConfigPath =
-      params?.camerasConfigPath ??
-      process.env.CAMERAS_CONFIG ??
-      "./cameras.yml";
+      params?.camerasConfigPath ?? process.env.CAMERAS_CONFIG;
     this.rtspStreamPort =
       params?.rtspStreamPort ?? this.parsePort("RTSP_STREAM_PORT", 8554);
     this.hostIp = params?.hostIp ?? process.env.HOST_IP ?? getLocalIPv4();
@@ -58,7 +56,7 @@ export class Config {
     console.log("=".repeat(50));
     console.log("📹 RTSP-2-Protect ONVIF Bridge");
     console.log("=".repeat(50));
-    console.log(`Cameras config:     ${this.camerasConfigPath}`);
+    console.log(`Cameras config:     ${this.camerasConfigPath || "environment"}`);
     console.log(`RTSP Stream Port:   ${this.rtspStreamPort}`);
     console.log(`Host IP:            ${this.hostIp}`);
     console.log("=".repeat(50));

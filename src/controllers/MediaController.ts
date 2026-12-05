@@ -2,12 +2,14 @@ import { Context } from "hono";
 import { Camera } from "../domain/Camera";
 import { getProfiles } from "../services/media/getProfiles";
 import { getVideoSources } from "../services/media/getVideoSources";
+import { getAudioSources } from "../services/media/getAudioSources";
 import { getStreamUri } from "../services/media/getStreamUri";
 import { getSnapshotUri } from "../services/media/getSnapshotUri";
 
 type MediaAction =
   | "GetProfiles"
   | "GetVideoSources"
+  | "GetAudioSources"
   | "GetStreamUri"
   | "GetSnapshotUri";
 
@@ -28,6 +30,8 @@ export class MediaController {
         return this.getProfiles(c);
       case "GetVideoSources":
         return this.getVideoSources(c);
+      case "GetAudioSources":
+        return this.soapResponse(c, getAudioSources(this.params.cameras));
       case "GetStreamUri":
         return this.getStreamUri(c);
       case "GetSnapshotUri":

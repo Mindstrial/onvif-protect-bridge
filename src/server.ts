@@ -6,12 +6,12 @@ import { WSDiscoveryServer } from "../ws-discovery";
 import { DeviceController } from "./controllers/DeviceController";
 import { MediaController } from "./controllers/MediaController";
 import { Config } from "./config/Config";
-import { loadCameraFromEnv } from "./config/CameraLoader";
+import { loadCamera } from "./config/CameraLoader";
 import { createDeviceRoutes } from "./routes/device.routes";
 import { createMediaRoutes } from "./routes/media.routes";
 
 const config = new Config();
-const camera = loadCameraFromEnv();
+const camera = loadCamera(config.camerasConfigPath);
 
 /* ---------------- MediaMTX ---------------- */
 

@@ -102,8 +102,34 @@ Click **Deploy the stack**. Portainer will pull `eddwills95/onvif-protect-bridge
 | `CAMERA_RTSP_URL` | `docker-compose.yml` | Mirrors `CAM{n}_RTSP_URL` for the container |
 | `CAMERA_PORT` | `docker-compose.yml` | ONVIF HTTP port (default `8080`) |
 | `CAMERA_UUID` | `docker-compose.yml` | Optional. Overrides the ONVIF device UUID, which is otherwise derived deterministically from `CAMERA_ID`. Only set this to preserve the identity of a camera whose `CAMERA_ID` you need to change. |
+| `CAMERAS_CONFIG` | Container environment | Optional path to a mounted YAML file for the camera in this container. Per-camera environment variables override the file. |
+| `CAMERA_AUDIO_ENABLED` | `docker-compose.yml` | Advertise the camera's existing audio track over ONVIF (default `false`). |
+| `CAMERA_AUDIO_ENCODING` | `docker-compose.yml` | ONVIF audio codec, one of `AAC`, `G711`, or `G726` (default `AAC`). |
+| `CAMERA_AUDIO_SAMPLE_RATE` | `docker-compose.yml` | Sample rate in Hz, in multiples of 1000 (default `16000`). |
+| `CAMERA_AUDIO_BITRATE` | `docker-compose.yml` | Advertised bitrate in kbps (default `32`). |
+| `CAMERA_AUDIO_CHANNELS` | `docker-compose.yml` | `1` for mono or `2` for stereo (default `1`). |
 | `RTSP_STREAM_PORT` | `docker-compose.yml` | mediamtx RTSP output port (default `8554`) |
 | `DEBUG` | `docker-compose.yml` | Optional. Set to log every incoming SOAP request body — off by default to keep the request path fast and logs quiet. |
+
+## Optional audio
+
+Set `CAMERA_AUDIO_ENABLED: "true"` under the camera service's `environment` in Docker Compose. The defaults describe the Aqara G410's AAC-LC track at 16 kHz, mono, and about 32 kbps. The Reolink E1 Zoom tracks use the same codec, sample rate, and channel count. If their bitrate is unknown, the bridge advertises the 32 kbps default. Set `CAMERA_AUDIO_BITRATE` if you measure a different value.
+
+To configure the bridge from YAML, mount a file in the container and set `CAMERAS_CONFIG` to its path. Each file configures one camera.
+
+```yaml
+id: cam1
+name: Patio
+rtspUrl: rtsp://camera.example/stream
+audio:
+  enabled: true
+  encoding: AAC
+  sampleRate: 16000
+  bitrate: 32
+  channels: 1
+```
+
+In the existing Compose setup, `MTX_PATHS_CAM1_SOURCE` still supplies the upstream stream to MediaMTX. The audio settings describe the passthrough track in `GetProfiles` and `GetAudioSources`. ONVIF reports the sample rate in kHz, so `16000` Hz appears as `16` in the encoder configuration.
 
 ## Supported ONVIF Actions
 
@@ -112,6 +138,7 @@ Click **Deploy the stack**. Portainer will pull `eddwills95/onvif-protect-bridge
 - `GetDeviceInformation`
 - `GetUsers`
 - `GetProfiles` / `GetVideoSources`
+- `GetAudioSources`
 - `GetStreamUri`
 - `GetSnapshotUri`
 

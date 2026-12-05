@@ -1,9 +1,13 @@
+import { Hono } from "hono";
 import { beforeAll, describe, expect, it } from "vitest";
+import { MediaController } from "../src/controllers/MediaController";
+import { Camera } from "../src/domain/Camera";
+import { createMediaRoutes } from "../src/routes/media.routes";
 
 const BASE_URL = "http://localhost:8080";
 
-async function soapRequest(endpoint: string, body: string) {
-  const response = await fetch(`${BASE_URL}${endpoint}`, {
+function soapRequestOptions(body: string) {
+  return {
     method: "POST",
     headers: { "Content-Type": "application/soap+xml" },
     body: `<?xml version="1.0" encoding="UTF-8"?>
@@ -12,7 +16,11 @@ async function soapRequest(endpoint: string, body: string) {
     ${body}
   </s:Body>
 </s:Envelope>`,
-  });
+  };
+}
+
+async function soapRequest(endpoint: string, body: string) {
+  const response = await fetch(`${BASE_URL}${endpoint}`, soapRequestOptions(body));
   return response.text();
 }
 
@@ -28,19 +36,17 @@ describe("ONVIF Server Integration Tests", () => {
   });
 
   describe("Health Check", () => {
-    it("should return health status with cameras array", async () => {
+    it("should return health status with the camera", async () => {
       const response = await fetch(`${BASE_URL}/health`);
       const data = await response.json();
 
       expect(response.status).toBe(200);
       expect(data).toMatchObject({
         status: "ok",
-        cameras: expect.arrayContaining([
-          expect.objectContaining({
-            id: expect.any(String),
-            name: expect.any(String),
-          }),
-        ]),
+        camera: {
+          id: expect.any(String),
+          name: expect.any(String),
+        },
         config: {
           onvifPort: expect.any(Number),
           rtspPort: expect.any(Number),
@@ -134,5 +140,47 @@ describe("ONVIF Server Integration Tests", () => {
 
       expect(response).toContain("Unsupported Device action");
     });
+  });
+});
+
+describe("ONVIF audio metadata", () => {
+  const base = { name: "Patio", port: 8080, rtspUrl: "rtsp://example.local/stream" };
+  const videoOnly = new Camera({ ...base, id: "video" });
+  const withAudio = new Camera({
+    ...base,
+    id: "audio",
+    audio: { enabled: true, bitrate: 48, channels: 2 },
+  });
+
+  async function mediaRequest(cameras: Camera[], action: string) {
+    const controller = new MediaController({ cameras, host: "localhost", rtspPort: 8554 });
+    const app = new Hono().route("/onvif/media_service", createMediaRoutes(controller));
+    const response = await app.request(
+      "/onvif/media_service",
+      soapRequestOptions(`<trt:${action} xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>`)
+    );
+    expect(response.status).toBe(200);
+    return response.text();
+  }
+
+  it("adds linked audio configurations to enabled profiles only", async () => {
+    const response = await mediaRequest([videoOnly, withAudio], "GetProfiles");
+    expect(response).toContain('<Profiles token="profile_video">');
+    expect(response).not.toContain('token="asc_video"');
+    expect(response).not.toContain('token="aec_video"');
+    expect(response).toContain('<tt:AudioSourceConfiguration token="asc_audio">');
+    expect(response).toContain("<tt:SourceToken>as_audio</tt:SourceToken>");
+    expect(response).toContain('<tt:AudioEncoderConfiguration token="aec_audio">');
+    expect(response).toContain("<tt:Encoding>AAC</tt:Encoding>");
+    expect(response).toContain("<tt:Bitrate>48</tt:Bitrate>");
+    expect(response).toContain("<tt:SampleRate>16</tt:SampleRate>");
+  });
+
+  it("lists the matching source token and its channel count", async () => {
+    const response = await mediaRequest([videoOnly, withAudio], "GetAudioSources");
+    expect(response).toContain("<GetAudioSourcesResponse");
+    expect(response).toContain('<AudioSources token="as_audio">');
+    expect(response).toContain("<tt:Channels>2</tt:Channels>");
+    expect(response).not.toContain("as_video");
   });
 });
