@@ -46,7 +46,6 @@ function startMediaMTX(): ChildProcess {
 }
 
 const mtx = startMediaMTX();
-const metadataProbe = new StreamMetadataProbe(camera, config.rtspStreamPort);
 
 /* ---------------- ONVIF server ---------------- */
 
@@ -62,6 +61,7 @@ app.get("/health", (c) =>
     status: "ok",
     camera: { id: camera.id, name: camera.name },
     config: { onvifPort: camera.port, rtspPort: config.rtspStreamPort, host: config.hostIp },
+    metadata: { status: camera.metadataReadiness, discoverable: camera.discoverable },
   })
 );
 
@@ -89,6 +89,7 @@ console.log(`   http://${config.hostIp}:${camera.port}/health`);
 /* ---------------- WS-Discovery ---------------- */
 
 const wsDiscovery = new WSDiscoveryServer([camera], config.hostIp);
+const metadataProbe = new StreamMetadataProbe(camera, config.rtspStreamPort, () => wsDiscovery.announce(camera));
 wsDiscovery.start();
 metadataProbe.start();
 

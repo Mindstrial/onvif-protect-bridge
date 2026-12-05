@@ -135,13 +135,20 @@ Click **Deploy the stack**. Portainer will pull the selected GHCR image and star
 
 ## Automatic stream metadata
 
-Detection starts in the background by default. The image includes `ffprobe` for amd64 and arm64. It reads `rtsp://127.0.0.1:<RTSP_STREAM_PORT>/<CAMERA_ID>` over TCP, so MediaMTX supplies the data through its existing connection to the camera. Video and audio remain passthrough. ONVIF requests use the in-memory snapshot immediately. The bridge retries after failures and retains its last successful snapshot during an outage. A reconnection is picked up on the next scheduled probe.
+MediaMTX starts immediately. Detection starts in the background by default. The image includes `ffprobe` for amd64 and arm64. It reads `rtsp://127.0.0.1:<RTSP_STREAM_PORT>/<CAMERA_ID>` over TCP, so MediaMTX supplies the data through its existing connection to the camera. Video and audio remain passthrough. The bridge retries after failures and retains its last successful snapshot during an outage. A reconnection is picked up on the next scheduled probe.
 
-Each field uses explicit configuration first, then detected metadata, then the documented fallback. Environment variables take precedence over YAML. The bridge uses fallbacks while it waits for the first successful probe and whenever a detected field is unavailable. A successful probe that finds no audio suppresses the audio configuration even when audio is enabled. Detected codecs outside the ONVIF mappings below are omitted from the corresponding encoder configuration, including when a codec override is set. Codec overrides describe the existing track and should match it.
+With detection enabled, each camera waits for its first successful probe before sending a WS-Discovery Hello or answering a Probe. If the readiness timeout expires first, the bridge logs a warning and enables discovery with overrides and fallbacks. Probes continue in the background and the first success logs the resolved video and audio metadata. Once the camera is discoverable, refresh failures and temporary outages leave it discoverable. With detection disabled, ProbeMatch responses remain available immediately.
+
+`GET /health` returns HTTP 200 throughout startup and retains its existing fields. The new `metadata` object contains `status` and `discoverable`. Status is `pending` before the first result, `ready` after the first success, `timed-out` when discovery is using overrides and fallbacks while probing continues, or `disabled` when detection is off. Only `pending` has `discoverable: false`. Readiness records initial metadata availability and is separate from ongoing stream availability.
+
+During initialization, direct `GetProfiles`, `GetVideoSources`, and `GetAudioSources` requests omit pending cameras. If all cameras are pending, these actions return an HTTP 503 SOAP fault with `Retry-After: 1`. Device information and stream URI requests remain available. For manual adoption with detection enabled, wait for `metadata.status` to become `ready` before adding the camera. UniFi Protect 7.3.74 can cache audio and other capabilities at adoption. If adoption happens after the timeout but before a successful probe, Protect can retain fallback capabilities even after the bridge refreshes its metadata or restarts.
+
+Each field uses explicit configuration first, then detected metadata, then the documented fallback. Environment variables take precedence over YAML. The bridge uses fallbacks if detection is off, the readiness timeout expires, or a detected field is unavailable. A successful probe that finds no audio suppresses the audio configuration even when audio is enabled. Detected codecs outside the ONVIF mappings below are omitted from the corresponding encoder configuration, including when a codec override is set. Codec overrides describe the existing track and should match it.
 
 | Environment variable | YAML key | Default or fallback |
 |---|---|---|
 | `CAMERA_METADATA_ENABLED` | `metadata.enabled` | `true`. Set `false` to use only overrides and fallbacks. |
+| `CAMERA_METADATA_READINESS_TIMEOUT_MS` | `metadata.readinessTimeoutMs` | `30000` ms maximum wait for initial metadata before enabling discovery. |
 | `CAMERA_METADATA_TIMEOUT_MS` | `metadata.timeoutMs` | `8000` ms wall-clock limit per attempt. |
 | `CAMERA_METADATA_RETRY_INTERVAL_MS` | `metadata.retryIntervalMs` | `10000` ms after a failed attempt. |
 | `CAMERA_METADATA_REFRESH_INTERVAL_MS` | `metadata.refreshIntervalMs` | `300000` ms after a successful attempt. |

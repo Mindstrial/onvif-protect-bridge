@@ -24,6 +24,9 @@ if (mode === "hang") {
 } else {
   console.log(JSON.stringify({ streams: [
     { index: 0, codec_type: "video", codec_name: "h264", width, height: 1920, profile: "High" },
+    ...(mode === "ready-audio"
+      ? [{ index: 1, codec_type: "audio", codec_name: "aac", sample_rate: "16000", channels: 1 }]
+      : []),
   ] }));
 }
 `;
@@ -44,13 +47,13 @@ function calls(): { args: string[]; pid: number; mode: string; hasUpstreamEnv: b
   }
 }
 
-function cameraWithProbe(metadata?: CameraConfig["metadata"]) {
+function cameraWithProbe(metadata?: CameraConfig["metadata"], onDiscoverable?: () => void) {
   const camera = new Camera({
     id: "cam1", name: "Fixture", port: 8080, rtspUrl: upstreamUrl,
     audio: { enabled: true },
     metadata: { retryIntervalMs: 125, refreshIntervalMs: 250, ...metadata },
   });
-  probe = new StreamMetadataProbe(camera, 9554);
+  probe = new StreamMetadataProbe(camera, 9554, onDiscoverable);
   return { camera, probe };
 }
 
@@ -69,14 +72,20 @@ afterEach(async () => {
 });
 
 it("retries delayed streams, keeps cached metadata through an outage, and refreshes on recovery", async () => {
-  const { camera, probe } = cameraWithProbe();
+  const onDiscoverable = vi.fn();
+  const { camera, probe } = cameraWithProbe(undefined, onDiscoverable);
   scenario("unavailable");
   probe.start();
+  expect(camera.metadataReadiness).toBe("pending");
+  expect(camera.discoverable).toBe(false);
   expect(camera.video.width).toBe(704);
   expect(camera.audio?.encoding).toBe("AAC");
   await vi.waitFor(() => expect(calls()).toHaveLength(1));
+  expect(onDiscoverable).not.toHaveBeenCalled();
   scenario("ready", 2560);
   await vi.waitFor(() => expect(camera.video.width).toBe(2560));
+  expect(camera.metadataReadiness).toBe("ready");
+  expect(camera.discoverable).toBe(true);
   expect(camera.audio).toBeUndefined();
   const count = calls().length;
   for (let i = 0; i < 50; i++) expect(camera.video.width).toBe(2560);
@@ -85,11 +94,38 @@ it("retries delayed streams, keeps cached metadata through an outage, and refres
   scenario("unavailable");
   await vi.waitFor(() => expect(calls().at(-1)?.mode).toBe("unavailable"));
   expect(camera.video.width).toBe(2560);
+  expect(camera.metadataReadiness).toBe("ready");
+  expect(camera.discoverable).toBe(true);
   scenario("malformed");
   await vi.waitFor(() => expect(calls().at(-1)?.mode).toBe("malformed"));
   expect(camera.video.width).toBe(2560);
   scenario("ready", 1920);
   await vi.waitFor(() => expect(camera.video.width).toBe(1920));
+  expect(onDiscoverable).toHaveBeenCalledOnce();
+});
+
+it("allows fallback discovery on timeout and resolves metadata when the stream arrives later", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const onDiscoverable = vi.fn();
+  const { camera, probe } = cameraWithProbe({ readinessTimeoutMs: 200 }, onDiscoverable);
+  scenario("unavailable");
+  probe.start();
+  await vi.waitFor(() => expect(camera.metadataReadiness).toBe("timed-out"));
+  expect(camera.discoverable).toBe(true);
+  expect(camera.video.width).toBe(704);
+  expect(onDiscoverable).toHaveBeenCalledOnce();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("fallback metadata"));
+
+  scenario("ready-audio", 2560);
+  await vi.waitFor(() => expect(camera.metadataReadiness).toBe("ready"));
+  expect(camera.discoverable).toBe(true);
+  expect(camera.video.width).toBe(2560);
+  expect(onDiscoverable).toHaveBeenCalledOnce();
+  const resolved = log.mock.calls.filter(([line]) => line.includes("Initial stream metadata resolved"));
+  expect(resolved).toEqual([[expect.stringContaining('"width":2560')]]);
+  expect(resolved[0][0]).toContain('"audio":{"encoding":"AAC","sampleRate":16000');
+  expect(resolved[0][0]).not.toMatch(/fixture-user|fixture-password|fixture-secret/);
 });
 
 it("kills a hung process on timeout before starting another probe", async () => {
@@ -138,9 +174,13 @@ it("keeps credential-bearing stdout and stderr private", async () => {
 });
 
 it("does not run ffprobe when detection is disabled", async () => {
-  const { camera, probe } = cameraWithProbe({ enabled: false });
+  const onDiscoverable = vi.fn();
+  const { camera, probe } = cameraWithProbe({ enabled: false }, onDiscoverable);
   probe.start();
   await probe.stop();
   expect(calls()).toHaveLength(0);
+  expect(camera.metadataReadiness).toBe("disabled");
+  expect(camera.discoverable).toBe(true);
+  expect(onDiscoverable).not.toHaveBeenCalled();
   expect(camera.video.frameRate).toBe(25);
 });

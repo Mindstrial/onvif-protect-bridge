@@ -5,6 +5,7 @@ import { getVideoSources } from "../services/media/getVideoSources";
 import { getAudioSources } from "../services/media/getAudioSources";
 import { getStreamUri } from "../services/media/getStreamUri";
 import { getSnapshotUri } from "../services/media/getSnapshotUri";
+import { envelope } from "../utils/envelope";
 
 type MediaAction =
   | "GetProfiles"
@@ -27,11 +28,11 @@ export class MediaController {
 
     switch (action as MediaAction) {
       case "GetProfiles":
-        return this.getProfiles(c);
+        return this.metadataResponse(c, getProfiles);
       case "GetVideoSources":
-        return this.getVideoSources(c);
+        return this.metadataResponse(c, getVideoSources);
       case "GetAudioSources":
-        return this.soapResponse(c, getAudioSources(this.params.cameras));
+        return this.metadataResponse(c, getAudioSources);
       case "GetStreamUri":
         return this.getStreamUri(c);
       case "GetSnapshotUri":
@@ -53,12 +54,21 @@ export class MediaController {
     return match?.[1] ?? this.params.cameras[0].profileToken;
   }
 
-  private getProfiles(c: Context): Response {
-    return this.soapResponse(c, getProfiles(this.params.cameras));
-  }
+  private metadataResponse(c: Context, render: (cameras: Camera[]) => string): Response {
+    const cameras = this.params.cameras.filter((camera) => camera.discoverable);
+    if (cameras.length === 0 && this.params.cameras.length > 0) {
+      return c.body(envelope(`
+<s:Fault>
+  <s:Code><s:Value>s:Receiver</s:Value></s:Code>
+  <s:Reason><s:Text xml:lang="en">Camera stream metadata is initializing. Retry this request.</s:Text></s:Reason>
+</s:Fault>`), 503, {
+        "Content-Type": "application/soap+xml",
+        "Retry-After": "1",
+        "Cache-Control": "no-store",
+      });
+    }
 
-  private getVideoSources(c: Context): Response {
-    return this.soapResponse(c, getVideoSources(this.params.cameras));
+    return this.soapResponse(c, render(cameras));
   }
 
   private getStreamUri(c: Context): Response {

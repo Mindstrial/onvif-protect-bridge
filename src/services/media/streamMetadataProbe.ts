@@ -126,22 +126,34 @@ function probeCamera(camera: Camera, rtspPort: number, signal: AbortSignal): Pro
 export class StreamMetadataProbe {
   private readonly abort = new AbortController();
   private started = false;
-  private timer?: ReturnType<typeof setTimeout>;
+  private probeTimer?: ReturnType<typeof setTimeout>;
+  private readinessTimer?: ReturnType<typeof setTimeout>;
   private running?: Promise<void>;
 
   constructor(
     private readonly camera: Camera,
     private readonly rtspPort: number,
+    private readonly onDiscoverable?: () => void,
   ) {}
 
   start(): void {
     if (this.started || this.abort.signal.aborted || !this.camera.metadataProbe.enabled) return;
     this.started = true;
+    if (!this.camera.discoverable) {
+      const { readinessTimeoutMs } = this.camera.metadataProbe;
+      this.readinessTimer = setTimeout(() => {
+        this.camera.markMetadataTimedOut();
+        console.warn(`[${this.camera.id}] Initial stream metadata probe did not succeed within ${readinessTimeoutMs} ms. Discovery and ONVIF media now use configured overrides and fallback metadata while probing continues.`);
+        this.onDiscoverable?.();
+      }, readinessTimeoutMs);
+      this.readinessTimer.unref();
+    }
     this.running = this.probe();
   }
 
   async stop(): Promise<void> {
-    clearTimeout(this.timer);
+    clearTimeout(this.probeTimer);
+    clearTimeout(this.readinessTimer);
     this.abort.abort();
     await this.running;
   }
@@ -149,12 +161,21 @@ export class StreamMetadataProbe {
   private async probe(): Promise<void> {
     const metadata = await probeCamera(this.camera, this.rtspPort, this.abort.signal);
     if (this.abort.signal.aborted) return;
-    if (metadata) this.camera.updateStreamMetadata(metadata);
+    if (metadata) {
+      const previous = this.camera.metadataReadiness;
+      this.camera.updateStreamMetadata(metadata);
+      if (previous !== "ready") {
+        clearTimeout(this.readinessTimer);
+        const { video, audio } = this.camera;
+        console.log(`[${this.camera.id}] Initial stream metadata resolved ${JSON.stringify({ video, audio: audio ?? null })}`);
+        if (previous === "pending") this.onDiscoverable?.();
+      }
+    }
 
     const { retryIntervalMs, refreshIntervalMs } = this.camera.metadataProbe;
-    this.timer = setTimeout(() => {
+    this.probeTimer = setTimeout(() => {
       this.running = this.probe();
     }, metadata ? refreshIntervalMs : retryIntervalMs);
-    this.timer.unref();
+    this.probeTimer.unref();
   }
 }

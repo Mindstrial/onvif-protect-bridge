@@ -2,7 +2,7 @@ import crypto from "crypto";
 
 import {
   metadataProbeDefaults, positiveInt,
-  type AudioMetadata, type MetadataProbeConfig, type StreamMetadata, type VideoMetadata,
+  type AudioMetadata, type MetadataProbeConfig, type MetadataReadiness, type StreamMetadata, type VideoMetadata,
 } from "./StreamMetadata";
 
 export interface CameraAudioConfig {
@@ -89,6 +89,7 @@ export class Camera {
   private readonly audioConfig: Partial<AudioMetadata> | undefined;
   private readonly videoConfig: Partial<VideoMetadata>;
   private detected?: StreamMetadata;
+  private metadataTimedOut = false;
 
   constructor(config: CameraConfig) {
     this.id = config.id;
@@ -107,11 +108,12 @@ export class Camera {
     }
     this.metadataProbe = {
       enabled: config.metadata?.enabled ?? metadataProbeDefaults.enabled,
+      readinessTimeoutMs: config.metadata?.readinessTimeoutMs ?? metadataProbeDefaults.readinessTimeoutMs,
       timeoutMs: config.metadata?.timeoutMs ?? metadataProbeDefaults.timeoutMs,
       retryIntervalMs: config.metadata?.retryIntervalMs ?? metadataProbeDefaults.retryIntervalMs,
       refreshIntervalMs: config.metadata?.refreshIntervalMs ?? metadataProbeDefaults.refreshIntervalMs,
     };
-    for (const key of ["timeoutMs", "retryIntervalMs", "refreshIntervalMs"] as const) {
+    for (const key of ["readinessTimeoutMs", "timeoutMs", "retryIntervalMs", "refreshIntervalMs"] as const) {
       if (!positiveInt(this.metadataProbe[key])) {
         throw new Error(`Metadata ${key} must be a positive 32-bit integer in milliseconds`);
       }
@@ -122,6 +124,20 @@ export class Camera {
 
   updateStreamMetadata(metadata: StreamMetadata): void {
     this.detected = metadata;
+  }
+
+  markMetadataTimedOut(): void {
+    this.metadataTimedOut = true;
+  }
+
+  get metadataReadiness(): MetadataReadiness {
+    if (!this.metadataProbe.enabled) return "disabled";
+    if (this.detected) return "ready";
+    return this.metadataTimedOut ? "timed-out" : "pending";
+  }
+
+  get discoverable(): boolean {
+    return this.metadataReadiness !== "pending";
   }
 
   get video(): Omit<VideoMetadata, "encoding"> & { encoding?: VideoMetadata["encoding"] } {

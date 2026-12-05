@@ -38,6 +38,7 @@ jobs:
           CAMERA_ID: cam1
           CAMERA_NAME: CI camera
           CAMERA_RTSP_URL: rtsp://127.0.0.1:8554/test
+          CAMERA_METADATA_ENABLED: "false"
           HOST_IP: 127.0.0.1
         run: |
           ./node_modules/.bin/ts-node src/server.ts &

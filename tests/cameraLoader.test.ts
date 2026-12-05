@@ -41,7 +41,7 @@ describe("loadCameraFromEnv", () => {
     expect(videoOnly.audio).toBeUndefined();
     expect(videoOnly.video).toEqual({ encoding: "H264", width: 704, height: 576, frameRate: 25, bitrate: 2048, h264Profile: "Baseline" });
     expect(videoOnly.metadataProbe).toEqual({
-      enabled: true, timeoutMs: 8000, retryIntervalMs: 10000, refreshIntervalMs: 300000,
+      enabled: true, readinessTimeoutMs: 30000, timeoutMs: 8000, retryIntervalMs: 10000, refreshIntervalMs: 300000,
     });
 
     process.env.CAMERA_AUDIO_ENABLED = "true";
@@ -64,6 +64,9 @@ describe("loadCameraFromEnv", () => {
     process.env.CAMERA_VIDEO_FRAME_RATE = "20fps";
     expect(() => loadCameraFromEnv()).toThrow("Video frameRate");
     delete process.env.CAMERA_VIDEO_FRAME_RATE;
+    process.env.CAMERA_METADATA_READINESS_TIMEOUT_MS = "0";
+    expect(() => loadCameraFromEnv()).toThrow("Metadata readinessTimeoutMs");
+    delete process.env.CAMERA_METADATA_READINESS_TIMEOUT_MS;
     process.env.CAMERA_METADATA_TIMEOUT_MS = "0";
     expect(() => loadCameraFromEnv()).toThrow("Metadata timeoutMs");
   });
@@ -87,6 +90,7 @@ video:
   bitrate: 4096
   h264Profile: High
 metadata:
+  readinessTimeoutMs: 45000
   timeoutMs: 6000
   retryIntervalMs: 9000
   refreshIntervalMs: 200000
@@ -106,8 +110,11 @@ audio:
     expect(camera.audio).toEqual({ encoding: "AAC", sampleRate: 48000, bitrate: 96, channels: 2 });
     expect(camera.video).toEqual({ encoding: "H264", width: 1920, height: 1920, frameRate: 20, bitrate: 4096, h264Profile: "High" });
     expect(camera.metadataProbe).toEqual({
-      enabled: false, timeoutMs: 7000, retryIntervalMs: 9000, refreshIntervalMs: 200000,
+      enabled: false, readinessTimeoutMs: 45000, timeoutMs: 7000, retryIntervalMs: 9000, refreshIntervalMs: 200000,
     });
+
+    process.env.CAMERA_METADATA_READINESS_TIMEOUT_MS = "60000";
+    expect(loadCamera(path).metadataProbe.readinessTimeoutMs).toBe(60000);
 
     process.env.CAMERA_AUDIO_ENABLED = "false";
     expect(loadCamera(path).audio).toBeUndefined();

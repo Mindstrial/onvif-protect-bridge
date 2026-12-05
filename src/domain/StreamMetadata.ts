@@ -25,6 +25,7 @@ export interface StreamMetadata {
 
 export interface MetadataProbeConfig {
   enabled: boolean;
+  readinessTimeoutMs: number;
   timeoutMs: number;
   retryIntervalMs: number;
   refreshIntervalMs: number;
@@ -32,10 +33,13 @@ export interface MetadataProbeConfig {
 
 export const metadataProbeDefaults: Readonly<MetadataProbeConfig> = {
   enabled: true,
+  readinessTimeoutMs: 30000,
   timeoutMs: 8000,
   retryIntervalMs: 10000,
   refreshIntervalMs: 300000,
 };
+
+export type MetadataReadiness = "pending" | "ready" | "timed-out" | "disabled";
 
 export function positiveInt(value: number): boolean {
   return Number.isInteger(value) && value >= 1 && value <= 2147483647;

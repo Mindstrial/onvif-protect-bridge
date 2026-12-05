@@ -84,6 +84,7 @@ function loadMetadata(value: unknown) {
   const settings = value === undefined ? {} : mapping(value, "metadata");
   return {
     enabled: settingBoolean("CAMERA_METADATA_ENABLED", settings.enabled, "metadata.enabled", true),
+    readinessTimeoutMs: settingNumber("CAMERA_METADATA_READINESS_TIMEOUT_MS", settings.readinessTimeoutMs, "metadata.readinessTimeoutMs"),
     timeoutMs: settingNumber("CAMERA_METADATA_TIMEOUT_MS", settings.timeoutMs, "metadata.timeoutMs"),
     retryIntervalMs: settingNumber("CAMERA_METADATA_RETRY_INTERVAL_MS", settings.retryIntervalMs, "metadata.retryIntervalMs"),
     refreshIntervalMs: settingNumber("CAMERA_METADATA_REFRESH_INTERVAL_MS", settings.refreshIntervalMs, "metadata.refreshIntervalMs"),

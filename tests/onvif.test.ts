@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { MediaController } from "../src/controllers/MediaController";
 import { Camera } from "../src/domain/Camera";
 import { createMediaRoutes } from "../src/routes/media.routes";
+import type { StreamMetadata } from "../src/domain/StreamMetadata";
 
 const BASE_URL = "http://localhost:8080";
 
@@ -52,6 +53,7 @@ describe("ONVIF Server Integration Tests", () => {
           rtspPort: expect.any(Number),
           host: expect.any(String),
         },
+        metadata: { status: expect.any(String), discoverable: expect.any(Boolean) },
       });
     });
   });
@@ -154,28 +156,32 @@ describe("ONVIF Server Integration Tests", () => {
   });
 });
 
+const base = { name: "Patio", port: 8080, rtspUrl: "rtsp://example.local/stream" };
+
+function mediaRequest(cameras: Camera[], action: string) {
+  const controller = new MediaController({ cameras, host: "localhost", rtspPort: 8554 });
+  const app = new Hono().route("/onvif/media_service", createMediaRoutes(controller));
+  return app.request(
+    "/onvif/media_service",
+    soapRequestOptions(`<trt:${action} xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>`)
+  );
+}
+
 describe("ONVIF audio metadata", () => {
-  const base = { name: "Patio", port: 8080, rtspUrl: "rtsp://example.local/stream" };
-  const videoOnly = new Camera({ ...base, id: "video" });
+  const metadata = { enabled: false };
+  const videoOnly = new Camera({ ...base, id: "video", metadata });
   const withAudio = new Camera({
-    ...base,
-    id: "audio",
-    audio: { enabled: true, bitrate: 48, channels: 2 },
+    ...base, id: "audio", metadata, audio: { enabled: true, bitrate: 48, channels: 2 },
   });
 
-  async function mediaRequest(cameras: Camera[], action: string) {
-    const controller = new MediaController({ cameras, host: "localhost", rtspPort: 8554 });
-    const app = new Hono().route("/onvif/media_service", createMediaRoutes(controller));
-    const response = await app.request(
-      "/onvif/media_service",
-      soapRequestOptions(`<trt:${action} xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>`)
-    );
+  async function readyMediaRequest(action: string) {
+    const response = await mediaRequest([videoOnly, withAudio], action);
     expect(response.status).toBe(200);
     return response.text();
   }
 
   it("adds linked audio configurations to enabled profiles only", async () => {
-    const response = await mediaRequest([videoOnly, withAudio], "GetProfiles");
+    const response = await readyMediaRequest("GetProfiles");
     expect(response).toContain('<Profiles token="profile_video">');
     expect(response).not.toContain('token="asc_video"');
     expect(response).not.toContain('token="aec_video"');
@@ -188,10 +194,47 @@ describe("ONVIF audio metadata", () => {
   });
 
   it("lists the matching source token and its channel count", async () => {
-    const response = await mediaRequest([videoOnly, withAudio], "GetAudioSources");
+    const response = await readyMediaRequest("GetAudioSources");
     expect(response).toContain("<GetAudioSourcesResponse");
     expect(response).toContain('<AudioSources token="as_audio">');
     expect(response).toContain("<tt:Channels>2</tt:Channels>");
     expect(response).not.toContain("as_video");
+  });
+});
+
+describe("ONVIF media requests during initialization", () => {
+  const detected: StreamMetadata = {
+    video: { encoding: "H264", width: 2560, height: 1920 },
+    audio: { encoding: "AAC", sampleRate: 16000, channels: 1 },
+  };
+
+  it.each(["GetProfiles", "GetVideoSources", "GetAudioSources"])("returns a retryable fault for pending %s", async (action) => {
+    const camera = new Camera({ ...base, id: "pending" });
+    const response = await mediaRequest([camera], action);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("1");
+    const xml = await response.text();
+    expect(xml).toContain("<s:Fault>");
+    expect(xml).not.toContain(`${action}Response`);
+  });
+
+  it("only lists cameras that have metadata or have reached the readiness timeout", async () => {
+    const ready = new Camera({ ...base, id: "ready", audio: { enabled: true } });
+    const pending = new Camera({ ...base, id: "pending", audio: { enabled: true } });
+    ready.updateStreamMetadata(detected);
+    const cameras = [pending, ready];
+
+    const profiles = await mediaRequest(cameras, "GetProfiles");
+    expect(profiles.status).toBe(200);
+    const xml = await profiles.text();
+    expect(xml).toContain('token="profile_ready"');
+    expect(xml).toContain("<Width>2560</Width>");
+    expect(xml).not.toContain('token="profile_pending"');
+    expect(await (await mediaRequest(cameras, "GetAudioSources")).text()).not.toContain("as_pending");
+
+    pending.markMetadataTimedOut();
+    const afterTimeout = await mediaRequest(cameras, "GetProfiles");
+    expect(afterTimeout.status).toBe(200);
+    expect(await afterTimeout.text()).toContain('token="profile_pending"');
   });
 });
