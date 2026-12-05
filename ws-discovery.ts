@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import dgram from "dgram";
 import type { Camera } from "./src/domain/Camera";
+import { cameraNameScope } from "./src/utils/onvifScopes";
 
 export class WSDiscoveryServer {
   private socket: dgram.Socket;
@@ -118,7 +119,7 @@ export class WSDiscoveryServer {
           <w:Address>urn:uuid:${cam.deviceUuid}</w:Address>
         </w:EndpointReference>
         <d:Types>dn:NetworkVideoTransmitter</d:Types>
-        <d:Scopes>onvif://www.onvif.org/name/${cam.name} onvif://www.onvif.org/Profile/Streaming</d:Scopes>
+        <d:Scopes>${cameraNameScope(cam.name)} onvif://www.onvif.org/Profile/Streaming</d:Scopes>
         <d:XAddrs>http://${cam.ip ?? this.hostIp}:${cam.port}/onvif/device_service</d:XAddrs>
         <d:MetadataVersion>1</d:MetadataVersion>`;
   }

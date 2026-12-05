@@ -1,6 +1,10 @@
-export function getScopes(): string {
-  return `
-    <tds:GetScopesResponse>
+import { envelope } from "../../utils/envelope";
+import { cameraNameScope } from "../../utils/onvifScopes";
+
+export function getScopes(cameraName: string): string {
+  return envelope(`
+    <tds:GetScopesResponse xmlns:tds="http://www.onvif.org/ver10/device/wsdl"
+                           xmlns:tt="http://www.onvif.org/ver10/schema">
       <tds:Scopes>
         <tt:ScopeDef>Fixed</tt:ScopeDef>
         <tt:ScopeItem>onvif://www.onvif.org/type/video_encoder</tt:ScopeItem>
@@ -11,8 +15,8 @@ export function getScopes(): string {
       </tds:Scopes>
       <tds:Scopes>
         <tt:ScopeDef>Fixed</tt:ScopeDef>
-        <tt:ScopeItem>onvif://www.onvif.org/name/RTSP-Bridge</tt:ScopeItem>
+        <tt:ScopeItem>${cameraNameScope(cameraName)}</tt:ScopeItem>
       </tds:Scopes>
     </tds:GetScopesResponse>
-  `;
+  `);
 }

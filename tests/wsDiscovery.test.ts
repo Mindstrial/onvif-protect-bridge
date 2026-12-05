@@ -103,3 +103,31 @@ it("announces metadata already available when the socket starts listening", () =
   expect(socket.send).toHaveBeenCalledOnce();
   expect(socket.send.mock.calls[0][0]).toContain(ready.deviceUuid);
 });
+
+it.each([
+  ["Aqara G410", "Aqara%20G410"],
+  ["Reolink E1 Zoom - Nela", "Reolink%20E1%20Zoom%20-%20Nela"],
+  ["Reolink E1 Zoom - Gabi", "Reolink%20E1%20Zoom%20-%20Gabi"],
+  ["Kamera - Pokój dziecięcy", "Kamera%20-%20Pok%C3%B3j%20dzieci%C4%99cy"],
+  ["Front & Garden", "Front%20%26%20Garden"],
+  ["100% / %20 ?#<>\"'!*()", "100%25%20%2F%20%2520%20%3F%23%3C%3E%22%27%21%2A%28%29"],
+])("advertises %s as a single name scope in Hello and ProbeMatch", (name, segment) => {
+  const cam = new Camera({ id: "camera", name, port: 8080, rtspUrl: "rtsp://example.invalid/stream" });
+  cam.updateStreamMetadata({ video: { width: 2560 } });
+  start([cam]);
+  vi.runAllTimers();
+  socket.emit("message", probe, remote);
+
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  const [[hello], [match]] = socket.send.mock.calls;
+  expect(hello).toContain("<d:Hello>");
+  expect(match).toContain("<d:ProbeMatch>");
+  expect(decodeURIComponent(segment)).toBe(name);
+  for (const xml of [hello, match]) {
+    expect(xml).toContain(
+      `<d:Scopes>onvif://www.onvif.org/name/${segment} onvif://www.onvif.org/Profile/Streaming</d:Scopes>`
+    );
+    expect(xml).toContain(`<w:Address>urn:uuid:${cam.deviceUuid}</w:Address>`);
+    expect(xml).toContain(`<d:XAddrs>http://${host}:${cam.port}/onvif/device_service</d:XAddrs>`);
+  }
+});

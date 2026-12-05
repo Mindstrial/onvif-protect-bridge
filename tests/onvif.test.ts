@@ -1,7 +1,9 @@
 import { Hono } from "hono";
 import { beforeAll, describe, expect, it } from "vitest";
+import { DeviceController } from "../src/controllers/DeviceController";
 import { MediaController } from "../src/controllers/MediaController";
 import { Camera } from "../src/domain/Camera";
+import { createDeviceRoutes } from "../src/routes/device.routes";
 import { createMediaRoutes } from "../src/routes/media.routes";
 import type { StreamMetadata } from "../src/domain/StreamMetadata";
 
@@ -166,6 +168,44 @@ function mediaRequest(cameras: Camera[], action: string) {
     soapRequestOptions(`<trt:${action} xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>`)
   );
 }
+
+it("returns an encoded name scope and XML-escaped display names over SOAP", async () => {
+  const name = `Front & Garden <"Pokój"> '100%' / %20`;
+  const camera = new Camera({ ...base, id: "garden", name, metadata: { enabled: false } });
+  const controller = new DeviceController({
+    host: "localhost", port: camera.port, cameraId: camera.id, cameraName: camera.name,
+  });
+  const app = new Hono().route("/onvif/device_service", createDeviceRoutes(controller));
+
+  async function deviceResponse(action: string) {
+    const response = await app.request(
+      "/onvif/device_service",
+      soapRequestOptions(`<tds:${action} xmlns:tds="http://www.onvif.org/ver10/device/wsdl"/>`)
+    );
+    expect(response.status).toBe(200);
+    return response.text();
+  }
+
+  const scopes = await deviceResponse("GetScopes");
+  expect(scopes).toContain("<s:Body>");
+  expect(scopes).toContain('xmlns:tds="http://www.onvif.org/ver10/device/wsdl"');
+  expect(scopes).toContain('xmlns:tt="http://www.onvif.org/ver10/schema"');
+  expect(scopes.match(/<tt:ScopeItem>([^<]+)<\/tt:ScopeItem>/g)).toEqual([
+    "<tt:ScopeItem>onvif://www.onvif.org/type/video_encoder</tt:ScopeItem>",
+    "<tt:ScopeItem>onvif://www.onvif.org/Profile/Streaming</tt:ScopeItem>",
+    "<tt:ScopeItem>onvif://www.onvif.org/name/Front%20%26%20Garden%20%3C%22Pok%C3%B3j%22%3E%20%27100%25%27%20%2F%20%2520</tt:ScopeItem>",
+  ]);
+
+  const escapedName = "Front &amp; Garden &lt;&quot;Pokój&quot;&gt; &apos;100%&apos; / %20";
+  const deviceInfo = await deviceResponse("GetDeviceInformation");
+  expect(deviceInfo).toContain(`<Model>${escapedName}</Model>`);
+  expect(deviceInfo).toContain("<SerialNumber>garden</SerialNumber>");
+  expect(deviceInfo).toContain("<HardwareId>garden</HardwareId>");
+
+  const profiles = await mediaRequest([camera], "GetProfiles");
+  expect(profiles.status).toBe(200);
+  expect(await profiles.text()).toContain(`<Name>${escapedName}</Name>`);
+});
 
 describe("ONVIF audio metadata", () => {
   const metadata = { enabled: false };

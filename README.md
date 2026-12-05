@@ -133,6 +133,8 @@ Click **Deploy the stack**. Portainer will pull the selected GHCR image and star
 | `RTSP_STREAM_PORT` | `docker-compose.yml` | mediamtx RTSP output port (default `8554`) |
 | `DEBUG` | `docker-compose.yml` | Optional. Set to log every incoming SOAP request body — off by default to keep the request path fast and logs quiet. |
 
+Set `CAMERA_NAME` or the YAML `name` field to the plain display name, such as `Front & Garden`. The bridge percent-encodes spaces, Unicode and punctuation as needed in ONVIF name scopes.
+
 ## Automatic stream metadata
 
 MediaMTX starts immediately. Detection starts in the background by default. The image includes `ffprobe` for amd64 and arm64. It reads `rtsp://127.0.0.1:<RTSP_STREAM_PORT>/<CAMERA_ID>` over TCP, so MediaMTX supplies the data through its existing connection to the camera. Video and audio remain passthrough. The bridge retries after failures and retains its last successful snapshot during an outage. A reconnection is picked up on the next scheduled probe.

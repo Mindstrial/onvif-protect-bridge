@@ -78,6 +78,6 @@ export class DeviceController {
   }
 
   private getScopes(c: Context): Response {
-    return this.soapResponse(c, getScopes());
+    return this.soapResponse(c, getScopes(this.params.cameraName));
   }
 }
