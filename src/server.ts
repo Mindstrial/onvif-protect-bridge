@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createInterface } from "node:readline";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { WSDiscoveryServer } from "../ws-discovery";
@@ -9,6 +10,7 @@ import { Config } from "./config/Config";
 import { loadCamera } from "./config/CameraLoader";
 import { createDeviceRoutes } from "./routes/device.routes";
 import { createMediaRoutes } from "./routes/media.routes";
+import { StreamMetadataProbe } from "./services/media/streamMetadataProbe";
 
 const config = new Config();
 const camera = loadCamera(config.camerasConfigPath);
@@ -18,8 +20,12 @@ const camera = loadCamera(config.camerasConfigPath);
 function startMediaMTX(): ChildProcess {
   const mtx = spawn("mediamtx", [], { cwd: process.cwd() });
 
-  mtx.stdout.on("data", (d) => process.stdout.write(`[mediamtx] ${d}`));
-  mtx.stderr.on("data", (d) => process.stderr.write(`[mediamtx] ${d}`));
+  for (const [input, output] of [[mtx.stdout, process.stdout], [mtx.stderr, process.stderr]] as const) {
+    createInterface({ input }).on("line", (line) => {
+      const safeLine = line.replace(/rtsps?:\/\/[^\s]+/gi, "[RTSP URL redacted]");
+      output.write(`[mediamtx] ${safeLine}\n`);
+    });
+  }
 
   mtx.on("exit", (code, signal) => {
     if (signal !== "SIGTERM" && signal !== "SIGKILL") {
@@ -40,6 +46,7 @@ function startMediaMTX(): ChildProcess {
 }
 
 const mtx = startMediaMTX();
+const metadataProbe = new StreamMetadataProbe(camera, config.rtspStreamPort);
 
 /* ---------------- ONVIF server ---------------- */
 
@@ -83,23 +90,29 @@ console.log(`   http://${config.hostIp}:${camera.port}/health`);
 
 const wsDiscovery = new WSDiscoveryServer([camera], config.hostIp);
 wsDiscovery.start();
+metadataProbe.start();
 
 console.log(`\n✅ WS-Discovery running (${camera.name})\n`);
 
 /* ---------------- Shutdown ---------------- */
 
-const shutdown = () => {
+let shuttingDown = false;
+const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log("\n⚠️  Shutting down gracefully...");
   mtx.kill("SIGTERM");
   wsDiscovery.stop();
-  server.close(() => {
-    console.log("✅ Server closed");
-    process.exit(0);
-  });
   setTimeout(() => {
     console.error("❌ Forced shutdown after timeout");
     process.exit(1);
-  }, 10000);
+  }, 10000).unref();
+  await Promise.all([
+    metadataProbe.stop(),
+    new Promise<void>((resolve) => server.close(() => resolve())),
+  ]);
+  console.log("✅ Server closed");
+  process.exit(0);
 };
 
 process.on("SIGTERM", shutdown);

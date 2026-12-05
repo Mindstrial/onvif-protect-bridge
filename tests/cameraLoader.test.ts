@@ -12,7 +12,7 @@ beforeEach(() => {
   process.env.CAMERA_RTSP_URL = "rtsp://example.local:554/stream";
   delete process.env.CAMERA_UUID;
   for (const key of Object.keys(process.env)) {
-    if (key.startsWith("CAMERA_AUDIO_")) delete process.env[key];
+    if (/^CAMERA_(AUDIO|VIDEO|METADATA)_/.test(key)) delete process.env[key];
   }
 });
 
@@ -39,6 +39,10 @@ describe("loadCameraFromEnv", () => {
   it("only advertises audio when enabled and supplies AAC defaults", () => {
     const videoOnly = loadCameraFromEnv();
     expect(videoOnly.audio).toBeUndefined();
+    expect(videoOnly.video).toEqual({ encoding: "H264", width: 704, height: 576, frameRate: 25, bitrate: 2048, h264Profile: "Baseline" });
+    expect(videoOnly.metadataProbe).toEqual({
+      enabled: true, timeoutMs: 8000, retryIntervalMs: 10000, refreshIntervalMs: 300000,
+    });
 
     process.env.CAMERA_AUDIO_ENABLED = "true";
     const withAudio = loadCameraFromEnv();
@@ -55,6 +59,14 @@ describe("loadCameraFromEnv", () => {
     process.env.CAMERA_AUDIO_ENABLED = "false";
     expect(loadCameraFromEnv().audio).toBeUndefined();
   });
+
+  it("rejects invalid overrides and probe timing", () => {
+    process.env.CAMERA_VIDEO_FRAME_RATE = "20fps";
+    expect(() => loadCameraFromEnv()).toThrow("Video frameRate");
+    delete process.env.CAMERA_VIDEO_FRAME_RATE;
+    process.env.CAMERA_METADATA_TIMEOUT_MS = "0";
+    expect(() => loadCameraFromEnv()).toThrow("Metadata timeoutMs");
+  });
 });
 
 it("loads YAML audio settings and gives environment settings precedence", () => {
@@ -67,6 +79,17 @@ it("loads YAML audio settings and gives environment settings precedence", () => 
     writeFileSync(path, `id: cam2
 name: Front Garden
 rtspUrl: rtsp://example.local:554/stream
+video:
+  encoding: H264
+  width: 2560
+  height: 1920
+  frameRate: 20
+  bitrate: 4096
+  h264Profile: High
+metadata:
+  timeoutMs: 6000
+  retryIntervalMs: 9000
+  refreshIntervalMs: 200000
 audio:
   enabled: true
   encoding: AAC
@@ -75,9 +98,16 @@ audio:
   channels: 2
 `);
     process.env.CAMERA_AUDIO_BITRATE = "96";
+    process.env.CAMERA_VIDEO_WIDTH = "1920";
+    process.env.CAMERA_METADATA_TIMEOUT_MS = "7000";
+    process.env.CAMERA_METADATA_ENABLED = "false";
     const camera = loadCamera(path);
     expect(camera.id).toBe("cam2");
     expect(camera.audio).toEqual({ encoding: "AAC", sampleRate: 48000, bitrate: 96, channels: 2 });
+    expect(camera.video).toEqual({ encoding: "H264", width: 1920, height: 1920, frameRate: 20, bitrate: 4096, h264Profile: "High" });
+    expect(camera.metadataProbe).toEqual({
+      enabled: false, timeoutMs: 7000, retryIntervalMs: 9000, refreshIntervalMs: 200000,
+    });
 
     process.env.CAMERA_AUDIO_ENABLED = "false";
     expect(loadCamera(path).audio).toBeUndefined();

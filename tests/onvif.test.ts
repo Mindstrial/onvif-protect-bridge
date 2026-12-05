@@ -118,6 +118,17 @@ describe("ONVIF Server Integration Tests", () => {
       expect(response).toContain("<Uri>rtsp://");
       expect(response).toContain("<InvalidAfterConnect>false</InvalidAfterConnect>");
     });
+
+    it("should expose a video source matching the profile source token", async () => {
+      const profiles = await soapRequest("/onvif/media_service",
+        '<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>');
+      const sources = await soapRequest("/onvif/media_service",
+        '<GetVideoSources xmlns="http://www.onvif.org/ver10/media/wsdl"/>');
+      const token = profiles.match(/<SourceToken>([^<]+)<\/SourceToken>/)?.[1];
+      expect(token).toBeTruthy();
+      expect(sources).toContain(`<VideoSources token="${token}">`);
+      expect(sources).toContain("<tt:Resolution>");
+    });
   });
 
   describe("Error Handling", () => {

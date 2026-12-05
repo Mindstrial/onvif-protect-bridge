@@ -1,6 +1,9 @@
 import crypto from "crypto";
 
-type AudioEncoding = "AAC" | "G711" | "G726";
+import {
+  metadataProbeDefaults, positiveInt,
+  type AudioMetadata, type MetadataProbeConfig, type StreamMetadata, type VideoMetadata,
+} from "./StreamMetadata";
 
 export interface CameraAudioConfig {
   enabled: boolean;
@@ -8,13 +11,6 @@ export interface CameraAudioConfig {
   sampleRate?: number;
   bitrate?: number;
   channels?: number;
-}
-
-interface CameraAudio {
-  encoding: AudioEncoding;
-  sampleRate: number;
-  bitrate: number;
-  channels: number;
 }
 
 export interface CameraConfig {
@@ -25,25 +21,26 @@ export interface CameraConfig {
   ip?: string;
   uuid?: string;
   audio?: CameraAudioConfig;
+  video?: Partial<VideoMetadata>;
+  metadata?: Partial<MetadataProbeConfig>;
 }
 
-function resolveAudio(config?: CameraAudioConfig): CameraAudio | undefined {
+function audioOverrides(config?: CameraAudioConfig): Partial<AudioMetadata> | undefined {
   if (!config?.enabled) return undefined;
 
-  const encoding = (config.encoding ?? "AAC").trim().toUpperCase();
-  if (encoding !== "AAC" && encoding !== "G711" && encoding !== "G726") {
+  const encoding = config.encoding?.trim().toUpperCase();
+  if (encoding !== undefined && encoding !== "AAC" && encoding !== "G711" && encoding !== "G726") {
     throw new Error("Audio encoding must be AAC, G711, or G726");
   }
 
-  const { sampleRate = 16000, bitrate = 32, channels = 1 } = config;
-  const sampleRateKhz = sampleRate / 1000;
-  if (!Number.isInteger(sampleRateKhz) || sampleRateKhz < 1 || sampleRateKhz > 2147483647) {
+  const { sampleRate, bitrate, channels } = config;
+  if (sampleRate !== undefined && !positiveInt(sampleRate / 1000)) {
     throw new Error("Audio sample rate must be a positive whole number of kHz expressed in Hz");
   }
-  if (!Number.isInteger(bitrate) || bitrate < 1 || bitrate > 2147483647) {
+  if (bitrate !== undefined && !positiveInt(bitrate)) {
     throw new Error("Audio bitrate must be a positive 32-bit integer in kbps");
   }
-  if (channels !== 1 && channels !== 2) {
+  if (channels !== undefined && channels !== 1 && channels !== 2) {
     throw new Error("Audio channels must be 1 (mono) or 2 (stereo)");
   }
   return { encoding, sampleRate, bitrate, channels };
@@ -88,7 +85,10 @@ export class Camera {
   readonly rtspUrl: string;
   readonly ip: string | undefined;
   readonly deviceUuid: string;
-  readonly audio: Readonly<CameraAudio> | undefined;
+  readonly metadataProbe: Readonly<MetadataProbeConfig>;
+  private readonly audioConfig: Partial<AudioMetadata> | undefined;
+  private readonly videoConfig: Partial<VideoMetadata>;
+  private detected?: StreamMetadata;
 
   constructor(config: CameraConfig) {
     this.id = config.id;
@@ -97,9 +97,61 @@ export class Camera {
     this.rtspUrl = config.rtspUrl;
     this.ip = config.ip;
     this.deviceUuid = config.uuid ?? uuidV5(config.id, UUID_NAMESPACE);
-    this.audio = resolveAudio(config.audio);
+    this.audioConfig = audioOverrides(config.audio);
+    this.videoConfig = { ...config.video };
+    for (const key of ["width", "height", "frameRate", "bitrate"] as const) {
+      const value = this.videoConfig[key];
+      if (value !== undefined && !positiveInt(value)) {
+        throw new Error(`Video ${key} must be a positive 32-bit integer`);
+      }
+    }
+    this.metadataProbe = {
+      enabled: config.metadata?.enabled ?? metadataProbeDefaults.enabled,
+      timeoutMs: config.metadata?.timeoutMs ?? metadataProbeDefaults.timeoutMs,
+      retryIntervalMs: config.metadata?.retryIntervalMs ?? metadataProbeDefaults.retryIntervalMs,
+      refreshIntervalMs: config.metadata?.refreshIntervalMs ?? metadataProbeDefaults.refreshIntervalMs,
+    };
+    for (const key of ["timeoutMs", "retryIntervalMs", "refreshIntervalMs"] as const) {
+      if (!positiveInt(this.metadataProbe[key])) {
+        throw new Error(`Metadata ${key} must be a positive 32-bit integer in milliseconds`);
+      }
+    }
 
     console.log(`Camera initialized: ${this.name} (${this.ip ?? "shared IP"}:${this.port}, UUID: ${this.deviceUuid})`);
+  }
+
+  updateStreamMetadata(metadata: StreamMetadata): void {
+    this.detected = metadata;
+  }
+
+  get video(): Omit<VideoMetadata, "encoding"> & { encoding?: VideoMetadata["encoding"] } {
+    const detected = this.detected?.video;
+    return {
+      encoding: detected?.unsupportedEncoding ? undefined : this.videoConfig.encoding ?? detected?.encoding ?? "H264",
+      width: this.videoConfig.width ?? detected?.width ?? 704,
+      height: this.videoConfig.height ?? detected?.height ?? 576,
+      frameRate: this.videoConfig.frameRate ?? detected?.frameRate ?? 25,
+      bitrate: this.videoConfig.bitrate ?? detected?.bitrate ?? 2048,
+      h264Profile: this.videoConfig.h264Profile ?? detected?.h264Profile ??
+        (detected?.unsupportedProfile ? undefined : "Baseline"),
+    };
+  }
+
+  get audio(): Readonly<AudioMetadata> | undefined {
+    const config = this.audioConfig;
+    const detected = this.detected?.audio;
+    if (!config || (this.detected && !detected) || detected?.unsupportedEncoding) return undefined;
+
+    return {
+      encoding: config.encoding ?? detected?.encoding ?? "AAC",
+      sampleRate: config.sampleRate ?? detected?.sampleRate ?? 16000,
+      bitrate: config.bitrate ?? detected?.bitrate ?? 32,
+      channels: config.channels ?? detected?.channels ?? 1,
+    };
+  }
+
+  get videoSourceToken() {
+    return `vs_${this.id}`;
   }
 
   get profileToken() {

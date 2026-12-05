@@ -58,7 +58,7 @@ export class MediaController {
   }
 
   private getVideoSources(c: Context): Response {
-    return this.soapResponse(c, getVideoSources());
+    return this.soapResponse(c, getVideoSources(this.params.cameras));
   }
 
   private getStreamUri(c: Context): Response {

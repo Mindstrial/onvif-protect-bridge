@@ -4,10 +4,14 @@ import { escapeXml } from "../../utils/escapeXml";
 
 export function getAudioSources(cameras: Camera[]): string {
   const sources = cameras
-    .flatMap((camera) => camera.audio ? [`
+    .map((camera) => {
+      const { audio } = camera;
+      if (!audio) return "";
+      return `
   <AudioSources token="${escapeXml(camera.audioSourceToken)}">
-    <tt:Channels>${camera.audio.channels}</tt:Channels>
-  </AudioSources>`] : [])
+    <tt:Channels>${audio.channels}</tt:Channels>
+  </AudioSources>`;
+    })
     .join("");
 
   return envelope(`

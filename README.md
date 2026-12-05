@@ -14,6 +14,7 @@ Each camera runs as its own Docker container with a unique MAC address via [macv
 
 Inside each container:
 - **mediamtx** restreams the upstream RTSP source (e.g. from a DVR) on port 8554
+- **ffprobe** samples the local restream over RTSP/TCP to populate ONVIF media metadata
 - **ONVIF HTTP server** answers `GetCapabilities`, `GetProfiles`, `GetStreamUri`, etc.
 - **WS-Discovery** (UDP 3702) responds to Protect's multicast probes so cameras appear automatically
 
@@ -125,34 +126,88 @@ Click **Deploy the stack**. Portainer will pull the selected GHCR image and star
 | `CAMERA_UUID` | `docker-compose.yml` | Optional. Overrides the ONVIF device UUID, which is otherwise derived deterministically from `CAMERA_ID`. Only set this to preserve the identity of a camera whose `CAMERA_ID` you need to change. |
 | `CAMERAS_CONFIG` | Container environment | Optional path to a mounted YAML file for the camera in this container. Per-camera environment variables override the file. |
 | `CAMERA_AUDIO_ENABLED` | `docker-compose.yml` | Advertise the camera's existing audio track over ONVIF (default `false`). |
-| `CAMERA_AUDIO_ENCODING` | `docker-compose.yml` | ONVIF audio codec, one of `AAC`, `G711`, or `G726` (default `AAC`). |
-| `CAMERA_AUDIO_SAMPLE_RATE` | `docker-compose.yml` | Sample rate in Hz, in multiples of 1000 (default `16000`). |
-| `CAMERA_AUDIO_BITRATE` | `docker-compose.yml` | Advertised bitrate in kbps (default `32`). |
-| `CAMERA_AUDIO_CHANNELS` | `docker-compose.yml` | `1` for mono or `2` for stereo (default `1`). |
+| `CAMERA_AUDIO_ENCODING` | `docker-compose.yml` | Optional codec override, one of `AAC`, `G711`, or `G726` (fallback `AAC`). |
+| `CAMERA_AUDIO_SAMPLE_RATE` | `docker-compose.yml` | Optional sample rate override in Hz, in multiples of 1000 (fallback `16000`). |
+| `CAMERA_AUDIO_BITRATE` | `docker-compose.yml` | Optional bitrate override in kbps (fallback `32`). |
+| `CAMERA_AUDIO_CHANNELS` | `docker-compose.yml` | Optional channel count override, `1` for mono or `2` for stereo (fallback `1`). |
 | `RTSP_STREAM_PORT` | `docker-compose.yml` | mediamtx RTSP output port (default `8554`) |
 | `DEBUG` | `docker-compose.yml` | Optional. Set to log every incoming SOAP request body — off by default to keep the request path fast and logs quiet. |
 
+## Automatic stream metadata
+
+Detection starts in the background by default. The image includes `ffprobe` for amd64 and arm64. It reads `rtsp://127.0.0.1:<RTSP_STREAM_PORT>/<CAMERA_ID>` over TCP, so MediaMTX supplies the data through its existing connection to the camera. Video and audio remain passthrough. ONVIF requests use the in-memory snapshot immediately. The bridge retries after failures and retains its last successful snapshot during an outage. A reconnection is picked up on the next scheduled probe.
+
+Each field uses explicit configuration first, then detected metadata, then the documented fallback. Environment variables take precedence over YAML. The bridge uses fallbacks while it waits for the first successful probe and whenever a detected field is unavailable. A successful probe that finds no audio suppresses the audio configuration even when audio is enabled. Detected codecs outside the ONVIF mappings below are omitted from the corresponding encoder configuration, including when a codec override is set. Codec overrides describe the existing track and should match it.
+
+| Environment variable | YAML key | Default or fallback |
+|---|---|---|
+| `CAMERA_METADATA_ENABLED` | `metadata.enabled` | `true`. Set `false` to use only overrides and fallbacks. |
+| `CAMERA_METADATA_TIMEOUT_MS` | `metadata.timeoutMs` | `8000` ms wall-clock limit per attempt. |
+| `CAMERA_METADATA_RETRY_INTERVAL_MS` | `metadata.retryIntervalMs` | `10000` ms after a failed attempt. |
+| `CAMERA_METADATA_REFRESH_INTERVAL_MS` | `metadata.refreshIntervalMs` | `300000` ms after a successful attempt. |
+| `CAMERA_VIDEO_ENCODING` | `video.encoding` | `H264`. Also accepts `MPEG4` (MPEG-4 Part 2) or `JPEG` (MJPEG). |
+| `CAMERA_VIDEO_WIDTH` | `video.width` | `704` pixels. |
+| `CAMERA_VIDEO_HEIGHT` | `video.height` | `576` pixels. |
+| `CAMERA_VIDEO_FRAME_RATE` | `video.frameRate` | `25` FPS. |
+| `CAMERA_VIDEO_BITRATE` | `video.bitrate` | `2048` kbps. |
+| `CAMERA_VIDEO_H264_PROFILE` | `video.h264Profile` | `Baseline`. Also accepts `Main`, `Extended`, or `High`. |
+
+The probe uses the first video and audio tracks. When there are at least five distinct video packet presentation timestamps spanning at least half a second, it estimates frame rate from the packet count and timestamp span over a roughly two-second sample. Duplicate timestamps are removed and packet reordering is accounted for. A sparse or unusable sample falls back to a valid `avg_frame_rate`, which can be unset or inaccurate for live streams. `r_frame_rate` is a timestamp base rate and may report 40 FPS for a slower Reolink stream. ONVIF reports the selected rate as a whole number. Variable frame rate, packet loss, and timestamp discontinuities can skew the estimate. Use `CAMERA_VIDEO_FRAME_RATE` for a known fixed value. [FFmpeg stream fields](https://ffmpeg.org/doxygen/8.0/structAVStream.html) · [ffprobe interval behavior](https://ffmpeg.org/ffprobe.html)
+
+For bitrate, the bridge reads per-track `bit_rate` when available and converts it to kbps. Live RTSP often omits this field, and a value advertised by the stream can be nominal. Unknown bitrates use the configured override or the compatibility fallback. The probe does not estimate bitrate from packet sizes. Many Reolink E1 Zoom streams omit both video and audio bitrates.
+
 ## Optional audio
 
-Set `CAMERA_AUDIO_ENABLED: "true"` under the camera service's `environment` in Docker Compose. The defaults describe the Aqara G410's AAC-LC track at 16 kHz, mono, and about 32 kbps. The Reolink E1 Zoom tracks use the same codec, sample rate, and channel count. If their bitrate is unknown, the bridge advertises the 32 kbps default. Set `CAMERA_AUDIO_BITRATE` if you measure a different value.
+Set `CAMERA_AUDIO_ENABLED: "true"` for a camera whose audio you want in Protect. The bridge detects AAC, G.711 (A-law or μ-law), and G.726 and advertises the corresponding ONVIF encoding. The stream sample rate is stored in Hz and rounded to whole kHz for ONVIF. An explicit `16000` Hz setting appears as `16`. The bridge continues to use AAC, 16000 Hz, 32 kbps, and mono where audio is explicitly enabled and those parameters are unknown. Optional passthrough audio was verified on UniFi Protect 7.3.74 before automatic detection was added.
 
-Optional ONVIF audio was verified on UniFi Protect 7.3.74.
+## Single-camera Compose example
 
-To configure the bridge from YAML, mount a file in the container and set `CAMERAS_CONFIG` to its path. Each file configures one camera.
+For a first rollout, use the camera's existing service, ID, IP address, MAC address, and MediaMTX path. Detection needs no new environment variables. This example builds the bridge from the current checkout and opts in to audio. Keep the addresses and interface from your existing deployment.
+
+```yaml
+services:
+  cam1:
+    build: .
+    restart: unless-stopped
+    environment:
+      CAMERA_ID: cam1
+      CAMERA_NAME: Patio
+      CAMERA_RTSP_URL: ${CAM1_RTSP_URL}
+      MTX_PATHS_CAM1_SOURCE: ${CAM1_RTSP_URL}
+      CAMERA_AUDIO_ENABLED: "true"
+      # Optional overrides if you know the stream settings:
+      # CAMERA_VIDEO_FRAME_RATE: "20"
+      # CAMERA_AUDIO_BITRATE: "32"
+    networks:
+      onvif:
+        ipv4_address: 192.168.1.101
+        mac_address: "e6:14:3a:8b:84:df"
+
+networks:
+  onvif:
+    driver: macvlan
+    driver_opts:
+      parent: ${NETWORK_INTERFACE:-eth0}
+    ipam:
+      config:
+        - subnet: 192.168.1.0/24
+          gateway: 192.168.1.1
+```
+
+For YAML configuration, mount a file and set `CAMERAS_CONFIG` to its path. The file configures one camera. In this example the probe fills the omitted fields and the explicit frame rate and audio bitrate take precedence.
 
 ```yaml
 id: cam1
 name: Patio
 rtspUrl: rtsp://camera.example/stream
+metadata:
+  refreshIntervalMs: 300000
+video:
+  frameRate: 20
 audio:
   enabled: true
-  encoding: AAC
-  sampleRate: 16000
   bitrate: 32
-  channels: 1
 ```
-
-In the existing Compose setup, `MTX_PATHS_CAM1_SOURCE` still supplies the upstream stream to MediaMTX. The audio settings describe the passthrough track in `GetProfiles` and `GetAudioSources`. ONVIF reports the sample rate in kHz, so `16000` Hz appears as `16` in the encoder configuration.
 
 ## Supported ONVIF Actions
 
