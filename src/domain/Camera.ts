@@ -13,6 +13,12 @@ export interface CameraAudioConfig {
   channels?: number;
 }
 
+export interface CameraSourceConfig {
+  mode: "native" | "ffmpeg";
+  timestampMode: "source" | "wallclock";
+  includeAudio: boolean;
+}
+
 export interface CameraConfig {
   id: string;
   name: string;
@@ -21,6 +27,7 @@ export interface CameraConfig {
   ip?: string;
   uuid?: string;
   audio?: CameraAudioConfig;
+  source?: Partial<CameraSourceConfig>;
   video?: Partial<VideoMetadata>;
   metadata?: Partial<MetadataProbeConfig>;
 }
@@ -86,6 +93,7 @@ export class Camera {
   readonly ip: string | undefined;
   readonly deviceUuid: string;
   readonly metadataProbe: Readonly<MetadataProbeConfig>;
+  readonly source: Readonly<CameraSourceConfig>;
   private readonly audioConfig: Partial<AudioMetadata> | undefined;
   private readonly videoConfig: Partial<VideoMetadata>;
   private detected?: StreamMetadata;
@@ -98,7 +106,30 @@ export class Camera {
     this.rtspUrl = config.rtspUrl;
     this.ip = config.ip;
     this.deviceUuid = config.uuid ?? uuidV5(config.id, UUID_NAMESPACE);
-    this.audioConfig = audioOverrides(config.audio);
+    this.source = {
+      mode: config.source?.mode ?? "native",
+      timestampMode: config.source?.timestampMode ?? "source",
+      includeAudio: config.source?.includeAudio ?? true,
+    };
+    if (this.source.mode === "native" &&
+        (this.source.timestampMode !== "source" || !this.source.includeAudio)) {
+      throw new Error("Wallclock timestamps and stream audio exclusion require CAMERA_SOURCE_MODE=ffmpeg");
+    }
+    if (this.source.mode === "ffmpeg") {
+      // Use one literal path in MediaMTX, FFmpeg and ONVIF.
+      if (!/^[\w.-][\w./-]*$/.test(this.id) ||
+          this.id.split("/").some((part) => !part || part === "." || part === "..") ||
+          this.id === "all" || this.id === "all_others") {
+        throw new Error("FFmpeg mode requires a literal MediaMTX CAMERA_ID path");
+      }
+      if (/[\x00-\x20\x7f]/.test(this.rtspUrl) ||
+          !URL.canParse(this.rtspUrl) || !/^rtsps?:\/\//i.test(this.rtspUrl) ||
+          !new URL(this.rtspUrl).hostname) {
+        throw new Error("FFmpeg mode requires an RTSP or RTSPS CAMERA_RTSP_URL");
+      }
+    }
+    const audio = audioOverrides(config.audio);
+    this.audioConfig = this.source.includeAudio ? audio : undefined;
     this.videoConfig = { ...config.video };
     for (const key of ["width", "height", "frameRate", "bitrate"] as const) {
       const value = this.videoConfig[key];

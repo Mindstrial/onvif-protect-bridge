@@ -91,6 +91,25 @@ function loadMetadata(value: unknown) {
   };
 }
 
+function loadSource(value: unknown) {
+  const settings = value === undefined ? {} : mapping(value, "source");
+  const mode = (process.env.CAMERA_SOURCE_MODE ?? yamlString(settings.mode, "source.mode") ?? "native")
+    .trim().toLowerCase();
+  if (mode !== "native" && mode !== "ffmpeg") {
+    throw new Error("CAMERA_SOURCE_MODE or source.mode must be native or ffmpeg");
+  }
+  const timestampMode = (process.env.CAMERA_TIMESTAMP_MODE ??
+    yamlString(settings.timestampMode, "source.timestampMode") ?? "source").trim().toLowerCase();
+  if (timestampMode !== "source" && timestampMode !== "wallclock") {
+    throw new Error("CAMERA_TIMESTAMP_MODE or source.timestampMode must be source or wallclock");
+  }
+  return {
+    mode,
+    timestampMode,
+    includeAudio: settingBoolean("CAMERA_FFMPEG_AUDIO_ENABLED", settings.includeAudio, "source.includeAudio", true),
+  } as const;
+}
+
 export function loadCamera(configPath?: string): Camera {
   const settings = configPath
     ? mapping(parse(readFileSync(configPath, "utf8")), configPath)
@@ -104,6 +123,7 @@ export function loadCamera(configPath?: string): Camera {
     uuid: process.env.CAMERA_UUID ?? yamlString(settings.uuid, "uuid"),
     ip: yamlString(settings.ip, "ip"),
     audio: loadAudio(settings.audio),
+    source: loadSource(settings.source),
     video: loadVideo(settings.video),
     metadata: loadMetadata(settings.metadata),
   });

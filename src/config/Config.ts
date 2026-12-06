@@ -37,7 +37,7 @@ export class Config {
   private validate(): void {
     const errors: string[] = [];
 
-    if (this.rtspStreamPort < 1 || this.rtspStreamPort > 65535) {
+    if (!Number.isInteger(this.rtspStreamPort) || this.rtspStreamPort < 1 || this.rtspStreamPort > 65535) {
       errors.push(`RTSP_STREAM_PORT must be between 1-65535 (got ${this.rtspStreamPort})`);
     }
 

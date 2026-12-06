@@ -12,7 +12,7 @@ beforeEach(() => {
   process.env.CAMERA_RTSP_URL = "rtsp://example.local:554/stream";
   delete process.env.CAMERA_UUID;
   for (const key of Object.keys(process.env)) {
-    if (/^CAMERA_(AUDIO|VIDEO|METADATA)_/.test(key)) delete process.env[key];
+    if (/^CAMERA_(AUDIO|VIDEO|METADATA|SOURCE|TIMESTAMP|FFMPEG)_/.test(key)) delete process.env[key];
   }
 });
 
@@ -60,6 +60,23 @@ describe("loadCameraFromEnv", () => {
     expect(loadCameraFromEnv().audio).toBeUndefined();
   });
 
+  it("validates source mode, timestamp mode and the FFmpeg-only audio switch", () => {
+    process.env.CAMERA_SOURCE_MODE = "invalid";
+    expect(() => loadCameraFromEnv()).toThrow("must be native or ffmpeg");
+    delete process.env.CAMERA_SOURCE_MODE;
+    process.env.CAMERA_TIMESTAMP_MODE = "invalid";
+    expect(() => loadCameraFromEnv()).toThrow("must be source or wallclock");
+    process.env.CAMERA_TIMESTAMP_MODE = "wallclock";
+    expect(() => loadCameraFromEnv()).toThrow("require CAMERA_SOURCE_MODE=ffmpeg");
+    process.env.CAMERA_TIMESTAMP_MODE = "source";
+    process.env.CAMERA_FFMPEG_AUDIO_ENABLED = "false";
+    expect(() => loadCameraFromEnv()).toThrow("require CAMERA_SOURCE_MODE=ffmpeg");
+    process.env.CAMERA_SOURCE_MODE = "ffmpeg";
+    expect(loadCameraFromEnv().source).toEqual({ mode: "ffmpeg", timestampMode: "source", includeAudio: false });
+    process.env.CAMERA_RTSP_URL = "http://secret-user:secret-password@example.local";
+    expect(() => loadCameraFromEnv()).toThrow(/^FFmpeg mode requires an RTSP or RTSPS CAMERA_RTSP_URL$/);
+  });
+
   it("rejects invalid overrides and probe timing", () => {
     process.env.CAMERA_VIDEO_FRAME_RATE = "20fps";
     expect(() => loadCameraFromEnv()).toThrow("Video frameRate");
@@ -82,6 +99,10 @@ it("loads YAML audio settings and gives environment settings precedence", () => 
     writeFileSync(path, `id: cam2
 name: Front Garden
 rtspUrl: rtsp://example.local:554/stream
+source:
+  mode: ffmpeg
+  timestampMode: wallclock
+  includeAudio: true
 video:
   encoding: H264
   width: 2560
@@ -107,6 +128,7 @@ audio:
     process.env.CAMERA_METADATA_ENABLED = "false";
     const camera = loadCamera(path);
     expect(camera.id).toBe("cam2");
+    expect(camera.source).toEqual({ mode: "ffmpeg", timestampMode: "wallclock", includeAudio: true });
     expect(camera.audio).toEqual({ encoding: "AAC", sampleRate: 48000, bitrate: 96, channels: 2 });
     expect(camera.video).toEqual({ encoding: "H264", width: 1920, height: 1920, frameRate: 20, bitrate: 4096, h264Profile: "High" });
     expect(camera.metadataProbe).toEqual({
@@ -118,6 +140,9 @@ audio:
 
     process.env.CAMERA_AUDIO_ENABLED = "false";
     expect(loadCamera(path).audio).toBeUndefined();
+    process.env.CAMERA_TIMESTAMP_MODE = "source";
+    process.env.CAMERA_FFMPEG_AUDIO_ENABLED = "false";
+    expect(loadCamera(path).source).toEqual({ mode: "ffmpeg", timestampMode: "source", includeAudio: false });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

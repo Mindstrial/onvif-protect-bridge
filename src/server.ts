@@ -1,6 +1,4 @@
 import "dotenv/config";
-import { spawn, type ChildProcess } from "node:child_process";
-import { createInterface } from "node:readline";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { WSDiscoveryServer } from "../ws-discovery";
@@ -11,41 +9,16 @@ import { loadCamera } from "./config/CameraLoader";
 import { createDeviceRoutes } from "./routes/device.routes";
 import { createMediaRoutes } from "./routes/media.routes";
 import { StreamMetadataProbe } from "./services/media/streamMetadataProbe";
+import { FFmpegPublisher } from "./services/media/ffmpegPublisher";
+import { startMediaMTX } from "./services/media/mediaMTX";
 
 const config = new Config();
 const camera = loadCamera(config.camerasConfigPath);
 
 /* ---------------- MediaMTX ---------------- */
 
-function startMediaMTX(): ChildProcess {
-  const mtx = spawn("mediamtx", [], { cwd: process.cwd() });
-
-  for (const [input, output] of [[mtx.stdout, process.stdout], [mtx.stderr, process.stderr]] as const) {
-    createInterface({ input }).on("line", (line) => {
-      const safeLine = line.replace(/rtsps?:\/\/[^\s]+/gi, "[RTSP URL redacted]");
-      output.write(`[mediamtx] ${safeLine}\n`);
-    });
-  }
-
-  mtx.on("exit", (code, signal) => {
-    if (signal !== "SIGTERM" && signal !== "SIGKILL") {
-      console.error(`[mediamtx] exited unexpectedly (code=${code})`);
-    }
-  });
-
-  mtx.on("error", (err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") {
-      console.error("[mediamtx] binary not found in PATH");
-    } else {
-      console.error("[mediamtx] failed to start:", err.message);
-    }
-  });
-
-  console.log("✅ MediaMTX started");
-  return mtx;
-}
-
-const mtx = startMediaMTX();
+const publisher = camera.source.mode === "ffmpeg" ? new FFmpegPublisher(camera, config.rtspStreamPort) : undefined;
+const mtx = startMediaMTX(camera, config.rtspStreamPort, () => publisher?.start(), () => void shutdown(1));
 
 /* ---------------- ONVIF server ---------------- */
 
@@ -62,6 +35,7 @@ app.get("/health", (c) =>
     camera: { id: camera.id, name: camera.name },
     config: { onvifPort: camera.port, rtspPort: config.rtspStreamPort, host: config.hostIp },
     metadata: { status: camera.metadataReadiness, discoverable: camera.discoverable },
+    source: { mode: camera.source.mode, timestampMode: camera.source.timestampMode, publisher: publisher?.health ?? null },
   })
 );
 
@@ -83,6 +57,10 @@ app.route("/onvif/media_service", createMediaRoutes(mediaController));
 app.get("*", (c) => c.text("GET unsupported by ONVIF implementation", 200));
 
 const server = serve({ fetch: app.fetch, port: camera.port, hostname: "0.0.0.0" });
+server.on("error", (error: NodeJS.ErrnoException) => {
+  console.error(`ONVIF HTTP server failed (${error.code ?? "unknown error"})`);
+  void shutdown(1);
+});
 console.log(`✅ [${camera.name}] ONVIF listening on :${camera.port}`);
 console.log(`   http://${config.hostIp}:${camera.port}/health`);
 
@@ -98,11 +76,10 @@ console.log(`\n✅ WS-Discovery running (${camera.name})\n`);
 /* ---------------- Shutdown ---------------- */
 
 let shuttingDown = false;
-const shutdown = async () => {
+async function shutdown(exitCode: number) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log("\n⚠️  Shutting down gracefully...");
-  mtx.kill("SIGTERM");
   wsDiscovery.stop();
   setTimeout(() => {
     console.error("❌ Forced shutdown after timeout");
@@ -111,10 +88,14 @@ const shutdown = async () => {
   await Promise.all([
     metadataProbe.stop(),
     new Promise<void>((resolve) => server.close(() => resolve())),
+    (async () => {
+      await publisher?.stop();
+      await mtx.stop();
+    })(),
   ]);
   console.log("✅ Server closed");
-  process.exit(0);
-};
+  process.exit(exitCode);
+}
 
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+process.on("SIGTERM", () => void shutdown(0));
+process.on("SIGINT", () => void shutdown(0));

@@ -122,6 +122,9 @@ Click **Deploy the stack**. Portainer will pull the selected GHCR image and star
 | `CAMERA_ID` | `docker-compose.yml` | Unique ID per container (e.g. `cam1`) |
 | `CAMERA_NAME` | `docker-compose.yml` | Display name shown in Protect (e.g. `Patio`) |
 | `CAMERA_RTSP_URL` | `docker-compose.yml` | Mirrors `CAM{n}_RTSP_URL` for the container |
+| `CAMERA_SOURCE_MODE` | `docker-compose.yml` | `native` (default) or `ffmpeg`. |
+| `CAMERA_TIMESTAMP_MODE` | `docker-compose.yml` | `source` (default) or `wallclock` in FFmpeg mode. |
+| `CAMERA_FFMPEG_AUDIO_ENABLED` | `docker-compose.yml` | In FFmpeg mode, copy the first audio track if present (default `true`). Set `false` for a video-only RTSP output. |
 | `CAMERA_PORT` | `docker-compose.yml` | ONVIF HTTP port (default `8080`) |
 | `CAMERA_UUID` | `docker-compose.yml` | Optional. Overrides the ONVIF device UUID, which is otherwise derived deterministically from `CAMERA_ID`. Only set this to preserve the identity of a camera whose `CAMERA_ID` you need to change. |
 | `CAMERAS_CONFIG` | Container environment | Optional path to a mounted YAML file for the camera in this container. Per-camera environment variables override the file. |
@@ -135,9 +138,69 @@ Click **Deploy the stack**. Portainer will pull the selected GHCR image and star
 
 Set `CAMERA_NAME` or the YAML `name` field to the plain display name, such as `Front & Garden`. The bridge percent-encodes spaces, Unicode and punctuation as needed in ONVIF name scopes.
 
+## FFmpeg RTSP compatibility mode
+
+Native MediaMTX pull remains the default. Enable FFmpeg for individual cameras whose native RTSP feed freezes or exhibits timestamp discontinuities. The bridge starts MediaMTX, waits for its RTSP listener, then runs one FFmpeg process per camera container. FFmpeg reads the camera over RTSP/TCP and publishes over RTSP/TCP to the same MediaMTX path. Readers keep using the existing RTSP address, port and path. Both Linux runtime image architectures already install the Alpine `ffmpeg` package, which supplies `ffmpeg` and `ffprobe`.
+
+| Environment variable | YAML key | Values and defaults |
+|---|---|---|
+| `CAMERA_SOURCE_MODE` | `source.mode` | `native` (default), `ffmpeg` |
+| `CAMERA_TIMESTAMP_MODE` | `source.timestampMode` | `source` (default), `wallclock` (FFmpeg only) |
+| `CAMERA_FFMPEG_AUDIO_ENABLED` | `source.includeAudio` | `true` (default), `false` (FFmpeg only) |
+| `CAMERA_RTSP_URL` | `rtspUrl` | Physical camera URL. Required. FFmpeg mode accepts `rtsp://` and `rtsps://`. |
+| `CAMERA_AUDIO_ENABLED` | `audio.enabled` | Enables ONVIF audio advertisement when the output has an ONVIF-supported audio track (default `false`). |
+
+Environment values take precedence over YAML. Setting `source.includeAudio: false` excludes audio at RTSP input and output and suppresses ONVIF audio even during metadata fallback. Setting only `audio.enabled: false` leaves the output audio track available to RTSP readers. In FFmpeg mode, `CAMERA_ID` must be a literal MediaMTX path. Use the existing ID, UUID, IP and MAC for an already-adopted camera.
+
+FFmpeg mode generates its own MediaMTX configuration with a single publisher path and loopback-only publish permission. Use a container network with its own loopback interface, such as the Compose macvlan network. RTSP read access remains available on all interfaces at `RTSP_STREAM_PORT` (default `8554`). The managed configuration defaults to TCP, UDP and multicast for readers, and disables the other MediaMTX protocol listeners. All legacy `MTX_PATHS_*_SOURCE` values are ignored in this mode, including values left in Compose. `MTX_RTSPADDRESS`, if present, must equal `:<RTSP_STREAM_PORT>`. `MTX_RTSPTRANSPORTS` can set a comma-separated subset of `tcp,udp,multicast` that includes `tcp`. Other `MTX_*` environment overrides are rejected in FFmpeg mode, and local MediaMTX configuration files apply only in native mode.
+
+### FFmpeg arguments and timestamps
+
+For wallclock mode with audio, the bridge runs the equivalent of this command. It passes arguments directly to FFmpeg.
+
+```bash
+ffmpeg -hide_banner -nostdin -nostats -loglevel warning \
+  -stats_period 1 -progress pipe:1 \
+  -rtsp_transport tcp -timeout 10000000 -allowed_media_types video+audio \
+  -use_wallclock_as_timestamps 1 -fflags +genpts -i "$SOURCE_URL" \
+  -map 0:v:0 -map '0:a:0?' -c copy -max_interleave_delta 1000000 \
+  -f rtsp -rtsp_transport tcp -muxdelay 0 -pkt_size 1452 \
+  "rtsp://127.0.0.1:${RTSP_STREAM_PORT}/${CAMERA_ID}"
+```
+
+In `source` mode the bridge omits `-use_wallclock_as_timestamps 1`. FFmpeg starts from the source timing and applies its normal timestamp normalization for remuxing. `+genpts` fills missing PTS when it can infer them from DTS. In video-only mode, the bridge uses `-allowed_media_types video` and replaces `-map '0:a:0?'` with `-an`. The optional audio map also accepts sources that have no audio track.
+
+Wallclock mode assigns receive-time PTS and DTS to packets for both tracks, then FFmpeg remuxes them into a new RTSP session. Stream copy preserves the encoded packet order. H.264 with B-frames needs presentation timing distinct from decoding order, so use `source` for streams with frame reordering. Wallclock suitability is a property of the camera stream and the bridge does not detect it before opening the stream. A shared receive clock can help with drift from broken source timestamps, and different track arrival delays or TCP bursts can introduce jitter or A/V offset. Duplicate timestamps, clock adjustments and backlog can still produce timestamp warnings or visible jumps. Neither wallclock replacement nor `+genpts` guarantees monotonic timestamps. [FFmpeg format flags](https://ffmpeg.org/ffmpeg-formats.html) · [FFmpeg wallclock implementation](https://ffmpeg.org/doxygen/trunk/demux_8c_source.html)
+
+### Recovery and overhead
+
+The RTSP output uses `-muxdelay 0` to minimize AAC aggregation across wallclock-stamped packets. The RTP packet size matches MediaMTX's default 1452-byte limit and avoids a second round of fragmentation. [FFmpeg RTSP publishing](https://ffmpeg.org/ffmpeg-protocols.html#rtsp) · [FFmpeg AAC packetization](https://ffmpeg.org/doxygen/trunk/rtpenc__aac_8c_source.html)
+
+The publisher retries after exits with a delay of 1, 2, 4, 8, 16 and then 30 seconds. The delay resets after 30 seconds of advancing video. FFmpeg uses a 10-second input socket I/O timeout. The bridge restarts attempts that fail to start producing video within 30 seconds or stop advancing their video frame count for 20 seconds, including when audio is still flowing. Publisher recovery and metadata probing run independently of one another, with only the publisher supervisor restarting FFmpeg. During shutdown the bridge stops FFmpeg before MediaMTX. A fatal MediaMTX exit in FFmpeg mode shuts down the bridge with a failure status for the container restart policy to handle.
+
+The `/health` response retains all existing fields and adds `source.mode`, `source.timestampMode` and `source.publisher`. In native mode `publisher` is `null`. In FFmpeg mode it contains `status` (`waiting-for-mediamtx`, `starting`, `publishing`, `retrying`, or `stopped`), `attempts`, `restarts`, `lastFailure` and `retryInMs`. The last failure stores a fixed reason and process exit details. Health and publisher logs contain no upstream URLs. The upstream URL is passed as an FFmpeg process argument, so keep process inspection access restricted. `publishing` measures video packet progress and can coexist with corrupt or visually frozen video. Stream copy cannot reconstruct missing PPS, reference frames or camera imagery.
+
+Expect a small CPU increase from demuxing, packetizing and the extra local RTSP hop, and budget tens of MiB of additional process memory per camera as a starting estimate. A local macOS arm64 smoke test with synthetic 720p/25 H.264 and optional 48 kHz AAC measured roughly 0.6–0.7% CPU and 20–25 MiB resident memory for the FFmpeg publisher. Actual cost depends on bitrate, platform and FFmpeg packaging. Startup can take several seconds for probing and the next keyframe. In steady state, packet pacing and audio/video interleaving determine the added latency. The command caps FFmpeg's mux interleave queue timestamp span at one second, and end-to-end delay also includes TCP and player buffering. Measure with the camera's visible timestamp against native playback on the same host.
+
+### Aqara G410 live validation
+
+Use the G410's existing Compose service. Keep its `CAMERA_RTSP_URL` pointing to the chosen channel, for example `rtsp://USER:PASSWORD@CAMERA_IP:8554/ch1`. Add these settings to that service's existing `environment` block for the first run. The two Reolink services can continue in native mode.
+
+```yaml
+CAMERA_SOURCE_MODE: "ffmpeg"
+CAMERA_TIMESTAMP_MODE: "wallclock"
+CAMERA_FFMPEG_AUDIO_ENABLED: "false"
+CAMERA_AUDIO_ENABLED: "false"
+```
+
+1. Before changing the service, record its current UUID, MAC, RTSP URI and profile token. Check `has_b_frames` on a working feed for the chosen channel with `ffprobe -v error -rtsp_transport tcp -select_streams v:0 -show_entries stream=codec_name,has_b_frames -of json "$BRIDGE_RTSP_URL"`. Use source timestamps if the stream has B-frames or its reordering behavior is unknown.
+2. Recreate only the G410 service with the settings above. Wait for publisher `publishing` and metadata `ready`. Confirm that `ffprobe -v error -rtsp_transport tcp -show_entries stream=codec_type,codec_name -of json "$BRIDGE_RTSP_URL"` reports video only. Use `ffmpeg -v warning -xerror -rtsp_transport tcp -i "$BRIDGE_RTSP_URL" -map 0:v:0 -t 60 -f null -` to check for decode failures. In Protect, check live video and recorded playback over a period long enough to cover the prior freezes. Compare the embedded clock for the reported 3–5 second jumps.
+3. Interrupt the camera feed briefly and restore it. Check for sanitized restart and recovery messages, preserved metadata and identity, and resumed video in Protect. Repeat with `ch2` if you use that channel. If wallclock still stutters, compare with `CAMERA_TIMESTAMP_MODE: "source"` while keeping the video-only setting.
+4. Once video is stable, set both audio switches to `"true"` and recreate the G410 service. Wait for metadata `ready`, verify the video and audio tracks via `ffprobe` and the ONVIF audio profile via `GetProfiles`, then check sync and drift in live and recorded Protect playback using a visible event with a distinct sound. Protect can cache media capabilities at adoption. Verify its displayed profile before deciding whether to re-adopt.
+
 ## Automatic stream metadata
 
-MediaMTX starts immediately. Detection starts in the background by default. The image includes `ffprobe` for amd64 and arm64. It reads `rtsp://127.0.0.1:<RTSP_STREAM_PORT>/<CAMERA_ID>` over TCP, so MediaMTX supplies the data through its existing connection to the camera. Video and audio remain passthrough. The bridge retries after failures and retains its last successful snapshot during an outage. A reconnection is picked up on the next scheduled probe.
+MediaMTX starts immediately. Detection starts in the background by default. In both source modes, `ffprobe` reads `rtsp://127.0.0.1:<RTSP_STREAM_PORT>/<CAMERA_ID>` over TCP, sharing the single upstream connection with other readers. The bridge retries after failures and retains its last successful snapshot during an outage. A reconnection is picked up on the next scheduled probe.
 
 With detection enabled, each camera waits for its first successful probe before sending a WS-Discovery Hello or answering a Probe. If the readiness timeout expires first, the bridge logs a warning and enables discovery with overrides and fallbacks. Probes continue in the background and the first success logs the resolved video and audio metadata. Once the camera is discoverable, refresh failures and temporary outages leave it discoverable. With detection disabled, ProbeMatch responses remain available immediately.
 

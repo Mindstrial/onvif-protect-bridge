@@ -56,6 +56,7 @@ describe("ONVIF Server Integration Tests", () => {
           host: expect.any(String),
         },
         metadata: { status: expect.any(String), discoverable: expect.any(Boolean) },
+        source: { mode: "native", timestampMode: "source", publisher: null },
       });
     });
   });
